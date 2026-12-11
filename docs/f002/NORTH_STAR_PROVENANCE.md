@@ -2,6 +2,9 @@
 
 本文件記錄 [`examples/north-star-team.json`](../../examples/north-star-team.json) 中所有 15 個節點與 15 條關係之可查證 GitHub 來源、事實依據與模型邊界聲明（因 `decisiontrace.graph` v1 Schema 嚴格禁止額外屬性，故溯源資訊獨立保存於本文件）。
 
+> **Dataset description (owner-approved, C-006):** A demonstration dataset modeled on DecisionTrace's public GitHub development history, with simulated evidence-withdrawal scenarios.
+> 中文：以 DecisionTrace 公開 GitHub 開發歷史為模型的展示資料集，證據撤回情境皆為模擬。
+
 - **基準儲存庫**：`https://github.com/TheTimelessPuppeteer/DecisionTrace`
 - **基準標籤 / Commit**：`v0.1.0` (`35eda865d0fd229c8029d8bb00afd4afcab2b8ed`)
 

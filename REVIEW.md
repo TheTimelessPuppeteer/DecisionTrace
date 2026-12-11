@@ -149,7 +149,7 @@ DecisionTrace 旨在追蹤「當支撐某個主張（`Claim`）的證據（`Evid
 | **W3C PROV-O** | W3C 標準化資料溯源本體（Entity / Activity / Agent），常以 RDF/OWL 與 SPARQL 實作。 | `https://www.w3.org/TR/prov-o/` | PROV-O 嚴謹但門檻高；DecisionTrace 簡化為 3 標籤 Cypher 單檔模型，降低開發團隊導入成本。 |
 | **ADR / MADR** | 以 Markdown 儲存於 Git 的架構決策紀錄，詳述脈絡、選項優缺點與結果。 | `https://adr.github.io/madr/` | MADR 長於文字脈絡，但缺乏多跳相依圖譜的自動化爆炸半徑查詢，兩者具高度互補性。 |
 | **Graphiti (by Zep)** | 專為 AI Agent 設計的雙時間（bi-temporal）知識圖譜，支援事實在時間軸上的失效與演化（通常需圖資料庫伺服器與 LLM）。 | `https://github.com/getzep/graphiti` | DecisionTrace 採零伺服器、零執行期 LLM、單檔 `.rl` 設計；但目前缺少 Graphiti 的時間軸/歷史失效保留能力。 |
-| **Kuzu** | 嵌入式（in-process）高效能 Cypher 屬性圖資料庫，常被稱為圖資料庫界的 DuckDB。 | `https://github.com/kuzudb/kuzu` | 證明「嵌入式 Cypher 圖資料庫」並非新發明；DecisionTrace 的競賽價值在於驗證並運用 Neo4j Relate 單檔 `.rl` 生態解決具體的決策審查問題。 |
+| **Kuzu** | 嵌入式（in-process）高效能 Cypher 屬性圖資料庫，常被稱為圖資料庫界的 DuckDB。 | `https://github.com/kuzudb/kuzu` | 證明「嵌入式 Cypher 圖資料庫」並非新發明；DecisionTrace 的競賽價值在於驗證並運用 Relate by Neo4j 單檔 `.rl` 生態解決具體的決策審查問題。 |
 
 ---
 
