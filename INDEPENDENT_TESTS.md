@@ -6,11 +6,11 @@
 | :--- | :--- |
 | **任務編號** | `G-002` |
 | **審查角色** | Antigravity（獨立技術審查、測試與品質保證工程師 — North Star AI Team） |
-| **工作目錄** | `/Users/qishaowei/Desktop/DecisionTrace-Gemini`（獨立 Git worktree） |
+| **工作目錄** | `<repo-root>`（獨立 Git worktree） |
 | **工作分支** | `gemini/review` |
 | **審查基準版本（Commit SHA）** | `e1858bd4c373589e1b8e215379694e190a590292`（`Initial DecisionTrace prototype`） |
 | **測試時間** | 2026-12-11（Asia/Taipei） |
-| **隔離虛擬環境** | `/Users/qishaowei/Desktop/DecisionTrace-Gemini/.venv`（與全域 Python 及 Claude worktree 完全隔離） |
+| **隔離虛擬環境** | `./.venv`（與全域 Python 及 Claude worktree 完全隔離） |
 | **Python 版本** | `3.14.0`（`Clang 16.0.0`, macOS arm64） |
 | **實裝 `relate-db` 精確版本** | `relate-db==1.6.0`（wheel：`relate_db-1.6.0-cp39-abi3-macosx_11_0_arm64.whl`；`import relate; relate.__version__ == '1.6.0'`） |
 | **測試腳本位置** | 置於會話 scratch 目錄（不寫入 repo 核心檔案，避免與 `claude/core` 衝突）；所有測試資料庫皆建立於 `tempfile.TemporaryDirectory()` |
@@ -46,7 +46,7 @@
 ## 3. 逐項實測紀錄（含實際指令與精確輸出）
 
 ### 3.1 API 相容性探測（解除 G-001 風險 `F-02`）
-- **測試目的**：驗證 `relate-db 1.6.0` 對 [`app.py`](file:///Users/qishaowei/Desktop/DecisionTrace-Gemini/app.py) 呼叫方式的實際支援度。
+- **測試目的**：驗證 `relate-db 1.6.0` 對 [`app.py`](app.py) 呼叫方式的實際支援度。
 - **實測輸出**：
   - `conn.execute(query, None)`（位置參數傳 `None`）：**支援，未拋 `TypeError`**。
   - `row` 型別為 `relate.Record`，`dict(row)` 正常回傳 `{'id': 'E1'}`。
@@ -56,9 +56,9 @@
 ### 3.2 TC-01：隔離安裝與版本確認 — **PASS**
 - **執行指令**：
   ```sh
-  python3 -m venv /Users/qishaowei/Desktop/DecisionTrace-Gemini/.venv
-  /Users/qishaowei/Desktop/DecisionTrace-Gemini/.venv/bin/python -m pip install -r /Users/qishaowei/Desktop/DecisionTrace-Gemini/requirements.txt
-  /Users/qishaowei/Desktop/DecisionTrace-Gemini/.venv/bin/python -m pip show relate-db
+  python3 -m venv .venv
+  .venv/bin/python -m pip install -r requirements.txt
+  .venv/bin/python -m pip show relate-db
   ```
 - **關鍵輸出**：
   - `Successfully installed relate-db-1.6.0`（`relate_db-1.6.0-cp39-abi3-macosx_11_0_arm64.whl`）
@@ -67,7 +67,7 @@
 ### 3.3 TC-02：原有 `test_app.py` 整合測試 — **PASS**
 - **執行指令**：
   ```sh
-  /Users/qishaowei/Desktop/DecisionTrace-Gemini/.venv/bin/python -B -m unittest -v
+  .venv/bin/python -B -m unittest -v
   ```
 - **關鍵輸出**：
   ```text
@@ -92,7 +92,7 @@
 - **操作**：對不存在的 `<tmp>/empty.rl` 直接執行 `app.py --db <tmp>/empty.rl report`。
 - **品質預期**：唯讀 `report` 指令不應擅自建立資料庫並寫入 9 筆展示資料。
 - **實際結果**：`existed_before: false` → `exists_after_report: true`（`empty.rl`, `36864` bytes），`seeded_node_count_after_report: 9`、`returncode: 0`。
-- **判定**：**FAIL**，證實 [`app.py:73-77`](file:///Users/qishaowei/Desktop/DecisionTrace-Gemini/app.py#L73-L77) 讀取指令存在寫入副作用。
+- **判定**：**FAIL**，證實 [`app.py:73-77`](app.py#L73-L77) 讀取指令存在寫入副作用。
 
 ### 3.7 TC-06：雙重影響與鑽石依賴（Diamond DAG） — **FAIL（實證 F-04）**
 - **操作**：建構 `E2->C2`、`D1->C2`、`D2->C2`、`D2->D1`、`D3->D1`、`D3->D2` 並執行 `report(conn)`。
@@ -149,10 +149,10 @@
 
 ## 5. 環境隔離與非破壞性檢查證據
 
-- `.venv` 僅建立於 `/Users/qishaowei/Desktop/DecisionTrace-Gemini/.venv`（已被 `.gitignore` 忽略）。
-- 全域 Python（`/Library/Frameworks/Python.framework/Versions/3.14/bin/python3`）維持未安裝 `relate-db`。
+- `.venv` 僅建立於 `./.venv`（已被 `.gitignore` 忽略）。
+- 全域 Python（macOS `python3`）維持未安裝 `relate-db`。
 - `data/decisions.rl` 與 `data/` 目錄於 repo 中維持不存在狀態（`No repo data/ dir OK`）。
-- [`REVIEW.md`](file:///Users/qishaowei/Desktop/DecisionTrace-Gemini/REVIEW.md) 與所有核心檔案（`app.py`、`test_app.py`、`README.md`、`requirements.txt`、`HANDOFF.md`、`.gitignore`）均未修改。
+- [`REVIEW.md`](REVIEW.md) 與所有核心檔案（`app.py`、`test_app.py`、`README.md`、`requirements.txt`、`HANDOFF.md`、`.gitignore`）均未修改。
 
 ---
 

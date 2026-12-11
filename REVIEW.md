@@ -8,7 +8,7 @@
 | **審查角色** | Antigravity（獨立技術審查、測試與品質保證工程師 — North Star AI Team） |
 | **專案 / 競賽** | DecisionTrace（暫定名稱） / Relate by Neo4j Hackathon（Devpost） |
 | **審查時間** | 2026-12-11（Asia/Taipei；距離官方截止 `2026-12-12 10:00 Asia/Taipei` / `2026-12-11 18:00 PST` 約 13 小時） |
-| **工作目錄** | `/Users/qishaowei/Desktop/DecisionTrace-Gemini`（Git worktree，`.git` 指向 `/Users/qishaowei/Desktop/DecisionTrace/.git/worktrees/DecisionTrace-Gemini`） |
+| **工作目錄** | `<repo-root>`（Git worktree，`.git` 指向 `<main-repo>/.git/worktrees/<review-worktree>`） |
 | **工作分支** | `gemini/review` |
 | **審查基準版本（Commit SHA）** | `e1858bd4c373589e1b8e215379694e190a590292`（`Initial DecisionTrace prototype`，`2026-12-11 20:32:45 +0800`） |
 | **分支同步狀態** | `gemini/review`、`main`、`origin/main`、`claude/core` 目前皆指向同一基準提交 `e1858bd`；Claude Code 尚未於 `claude/core` 提交新變更。 |
@@ -41,7 +41,7 @@ DecisionTrace 旨在追蹤「當支撐某個主張（`Claim`）的證據（`Evid
   - `D2 -[:DEPENDS_ON]-> D1`
 
 ### 2.3 系統架構與資料流程
-- **執行介面**：單一 Python CLI 腳本 [`app.py`](file:///Users/qishaowei/Desktop/DecisionTrace-Gemini/app.py)，透過 `argparse` 提供四個子指令：`init`、`report`、`withdraw <evidence_id>`、`restore <evidence_id>`，以及全域參數 `--db`（預設 `data/decisions.rl`）。
+- **執行介面**：單一 Python CLI 腳本 [`app.py`](app.py)，透過 `argparse` 提供四個子指令：`init`、`report`、`withdraw <evidence_id>`、`restore <evidence_id>`，以及全域參數 `--db`（預設 `data/decisions.rl`）。
 - **資料流**：
   1. 解析 CLI 參數 → 延遲匯入 `import relate`（`app.py:71`）。
   2. 建立資料庫父目錄（`args.db.parent.mkdir(parents=True, exist_ok=True)`）。
@@ -61,8 +61,8 @@ DecisionTrace 旨在追蹤「當支撐某個主張（`Claim`）的證據（`Evid
 - **[靜態與官方文件比對]**：
   - Relate 官方 Python 快速入門（`https://relatedb.ai/docs/get-started/python/`）指出 PyPI 套件名稱為 `relate-db`，匯入名稱為 `relate`，支援 Python 3.9+。
   - PyPI 發行採用 `cp39-abi3` 穩定 ABI wheel，理論上單一 wheel 可涵蓋 Python 3.9 至 3.14+。
-  - 本機環境檢查：預設 `python3` 為 `3.14.0`（`/Library/Frameworks/Python.framework/Versions/3.14/bin/python3`），另安裝有 Homebrew `3.10.22`、`3.12.14`、`3.14.6` 及系統 `/usr/bin/python3` (`3.9.6`)，但**所有直譯器皆未安裝 `relate-db`**。
-  - [`requirements.txt`](file:///Users/qishaowei/Desktop/DecisionTrace-Gemini/requirements.txt) 僅寫 `relate-db`，**未鎖定版本號（unpinned）**，違反可重現性與 [`HANDOFF.md`](file:///Users/qishaowei/Desktop/DecisionTrace-Gemini/HANDOFF.md) 第 6 行的要求。
+  - 本機環境檢查：預設 `python3` 為 `3.14.0`（macOS python.org build），另安裝有 Homebrew `3.10.22`、`3.12.14`、`3.14.6` 及系統 `/usr/bin/python3` (`3.9.6`)，但**所有直譯器皆未安裝 `relate-db`**。
+  - [`requirements.txt`](requirements.txt) 僅寫 `relate-db`，**未鎖定版本號（unpinned）**，違反可重現性與 [`HANDOFF.md`](HANDOFF.md) 第 6 行的要求。
 - **[尚未執行驗證]**：本機 macOS 架構下 `pip install relate-db` 是否存在可用 wheel、實際安裝版本為何、於 Python 3.14 或 3.12 能否正常匯入。
 
 ### 3.2 Python API 呼叫相容性風險（`app.py`）
@@ -99,15 +99,15 @@ DecisionTrace 旨在追蹤「當支撐某個主張（`Claim`）的證據（`Evid
 
 | 編號 | 嚴重程度 | 類別 | 問題摘要與精確證據 | 潛在影響 |
 | :--- | :--- | :--- | :--- | :--- |
-| **F-01** | **Critical**（競賽阻斷） | 執行驗證與交付物缺失 | `test_app.py` 執行失敗（`ModuleNotFoundError: No module named 'relate'`）；`data/decisions.rl` 尚不存在（`DEFAULT_DB exists: False`）；[`README.md:29,35`](file:///Users/qishaowei/Desktop/DecisionTrace-Gemini/README.md#L29-L35) 亦明載預期結果尚未驗證。 | 直接違反 Devpost 必備條件（可運作的 Relate 程式 + 可供評審檢視的持久化 store），且佔 25% 的 Functionality 分數無法得分。 |
-| **F-02** | **High** | API 相容性風險 | [`app.py:35-36, 40`](file:///Users/qishaowei/Desktop/DecisionTrace-Gemini/app.py#L35-L40) 的 `rows()` 將 `params=None` 作為位置參數傳入 `conn.execute(query, params)`，並假設 `dict(row)` 與 `.single()` 介面行為。 | 若 PyO3 綁定不接受 `None` 位置參數，所有無參數查詢（`EVIDENCE`、`DECISIONS`、`IMPACT`、`EDGES`、`CLAIMS`）將在執行期立即崩潰。 |
-| **F-03** | **High** | 資料完整性 / 讀取副作用 | [`app.py:39-41, 73-77`](file:///Users/qishaowei/Desktop/DecisionTrace-Gemini/app.py#L39-L41) 中，`main()` 無論執行哪個子指令（包含唯讀的 `report`）都會呼叫 `seed(conn)`。執行 `python app.py --db new.rl report` 會建立新資料庫並寫入 9 筆展示資料；且 `seed()` 僅檢查 `count(n) == 0`，無法偵測部分損毀或非相容圖譜。 | 唯讀查詢產生寫入副作用，容易誤建測試/展示資料或掩蓋資料庫尚未初始化的錯誤。 |
-| **F-04** | **High** | 圖譜遍歷與演算法缺陷 | [`app.py:24-30, 53-58`](file:///Users/qishaowei/Desktop/DecisionTrace-Gemini/app.py#L24-L30) 對比 [`README.md:29`](file:///Users/qishaowei/Desktop/DecisionTrace-Gemini/README.md#L29) 與 [`HANDOFF.md:6`](file:///Users/qishaowei/Desktop/DecisionTrace-Gemini/HANDOFF.md#L6)：<br>1. **8-hop 靜默截斷**：深度 ≥ 9 跳的下游決策會被靜默標記為 `NO WITHDRAWAL FLAG`，無任何 `depth_limit_reached` 或截斷警告。<br>2. **缺少 `direct` vs `downstream` 標記與跳數**：`decisions` 陣列僅輸出 `REVIEW REQUIRED` / `NO WITHDRAWAL FLAG`，未輸出影響類型或最短跳數 `min_hops`。<br>3. **多重路徑歧義**：若同一決策同時直接依賴 Claim 且透過 `DEPENDS_ON` 間接依賴其他受影響決策，或存在鑽石依賴（Diamond DAG），`impact_paths` 會回傳多筆組合，單靠單筆列無法判別主要影響層級。<br>4. **密圖 / 循環風險**：雖依 Cypher 邊唯一性理論上會終止，但尚未於 Relate 實測循環依賴（`D1->D2->D1`）與路徑展開效能。 | 可能造成嚴重的 False Negative（深層決策漏報），且輸出結構未達團隊交付規格中對 `direct` / `downstream` 旗標的要求。 |
-| **F-05** | **High** | 語意與產品完整度 | [`app.py:8-21, 50, 53-58`](file:///Users/qishaowei/Desktop/DecisionTrace-Gemini/app.py#L8-L21) 與 [`README.md:35`](file:///Users/qishaowei/Desktop/DecisionTrace-Gemini/README.md#L35)：<br>1. 僅支援寫死的 9 節點種子資料，無 CLI 指令可新增 Evidence / Claim / Decision / Dependency。<br>2. `SET e.status = $status` 直接覆寫狀態，缺乏時間戳記、撤回原因與歷史事件紀錄（`restore` 後痕跡完全消失，與「DecisionTrace」命名精神落差大）。<br>3. `report()` 未揭露各 Claim 剩餘有效證據數（`valid_evidence_count`），審查者無法區分「完全無有效證據」與「尚有替代有效證據」。<br>4. 無決策已複審狀態（`review_status`），亦未提示孤立無證據（ungrounded）的 Claim。 | 在競賽評分「Relate and connected context (30%)」與「Usefulness (20%)」上表現受限，難以說服評審其具備真實工作流價值。 |
-| **F-06** | **Medium** | Cypher 查詢效率與可讀性 | [`app.py:25-27`](file:///Users/qishaowei/Desktop/DecisionTrace-Gemini/app.py#L25-L27) 將 `WHERE e.status = 'withdrawn'` 置於第二個 `MATCH` 之後。 | 可能導致引擎先對所有有效證據展開 `*0..8` 路徑後才過濾，降低大型圖譜查詢效率與語意清晰度。 |
-| **F-07** | **Medium** | 依賴與可重現性 | [`requirements.txt:1`](file:///Users/qishaowei/Desktop/DecisionTrace-Gemini/requirements.txt#L1) 僅包含 `relate-db`，未鎖定版本。 | 未來套件升級可能破壞相容性，無法保證評審端重現與開發時完全一致的環境。 |
-| **F-08** | **Medium** | 測試覆蓋嚴重不足 | [`test_app.py:1-28`](file:///Users/qishaowei/Desktop/DecisionTrace-Gemini/test_app.py#L1-L28) 僅有 1 個測試函式 `test_persistence_and_impact`，完全未測 CLI (`main()`)、無效狀態、重複 ID、鑽石依賴、循環依賴、8/9 hop 邊界、多重證據、部分還原、Cypher Injection、還原後重開持久化及 companion files 檢查。 | 無法提供足夠的回歸防護與品質保證證據。 |
-| **F-09** | **Low** | 決定性排序與 Schema 邊界 | 1. `EDGES`（[`app.py:31`](file:///Users/qishaowei/Desktop/DecisionTrace-Gemini/app.py#L31)）為 `ORDER BY source, target`，未包含 `relation`，若兩節點間有多種關係，輸出順序可能不確定；且未限定節點標籤。<br>2. `set_status`（[`app.py:47-50`](file:///Users/qishaowei/Desktop/DecisionTrace-Gemini/app.py#L47-L50)）讀與寫分兩句非原子執行，且對資料庫未建立 `id` 唯一性約束；重複將已撤回的證據設為 `withdrawn` 亦無提示。 | 邊緣情況下 JSON 輸出順序不穩定或產生非預期重複操作。 |
+| **F-01** | **Critical**（競賽阻斷） | 執行驗證與交付物缺失 | `test_app.py` 執行失敗（`ModuleNotFoundError: No module named 'relate'`）；`data/decisions.rl` 尚不存在（`DEFAULT_DB exists: False`）；[`README.md:29,35`](README.md#L29-L35) 亦明載預期結果尚未驗證。 | 直接違反 Devpost 必備條件（可運作的 Relate 程式 + 可供評審檢視的持久化 store），且佔 25% 的 Functionality 分數無法得分。 |
+| **F-02** | **High** | API 相容性風險 | [`app.py:35-36, 40`](app.py#L35-L40) 的 `rows()` 將 `params=None` 作為位置參數傳入 `conn.execute(query, params)`，並假設 `dict(row)` 與 `.single()` 介面行為。 | 若 PyO3 綁定不接受 `None` 位置參數，所有無參數查詢（`EVIDENCE`、`DECISIONS`、`IMPACT`、`EDGES`、`CLAIMS`）將在執行期立即崩潰。 |
+| **F-03** | **High** | 資料完整性 / 讀取副作用 | [`app.py:39-41, 73-77`](app.py#L39-L41) 中，`main()` 無論執行哪個子指令（包含唯讀的 `report`）都會呼叫 `seed(conn)`。執行 `python app.py --db new.rl report` 會建立新資料庫並寫入 9 筆展示資料；且 `seed()` 僅檢查 `count(n) == 0`，無法偵測部分損毀或非相容圖譜。 | 唯讀查詢產生寫入副作用，容易誤建測試/展示資料或掩蓋資料庫尚未初始化的錯誤。 |
+| **F-04** | **High** | 圖譜遍歷與演算法缺陷 | [`app.py:24-30, 53-58`](app.py#L24-L30) 對比 [`README.md:29`](README.md#L29) 與 [`HANDOFF.md:6`](HANDOFF.md#L6)：<br>1. **8-hop 靜默截斷**：深度 ≥ 9 跳的下游決策會被靜默標記為 `NO WITHDRAWAL FLAG`，無任何 `depth_limit_reached` 或截斷警告。<br>2. **缺少 `direct` vs `downstream` 標記與跳數**：`decisions` 陣列僅輸出 `REVIEW REQUIRED` / `NO WITHDRAWAL FLAG`，未輸出影響類型或最短跳數 `min_hops`。<br>3. **多重路徑歧義**：若同一決策同時直接依賴 Claim 且透過 `DEPENDS_ON` 間接依賴其他受影響決策，或存在鑽石依賴（Diamond DAG），`impact_paths` 會回傳多筆組合，單靠單筆列無法判別主要影響層級。<br>4. **密圖 / 循環風險**：雖依 Cypher 邊唯一性理論上會終止，但尚未於 Relate 實測循環依賴（`D1->D2->D1`）與路徑展開效能。 | 可能造成嚴重的 False Negative（深層決策漏報），且輸出結構未達團隊交付規格中對 `direct` / `downstream` 旗標的要求。 |
+| **F-05** | **High** | 語意與產品完整度 | [`app.py:8-21, 50, 53-58`](app.py#L8-L21) 與 [`README.md:35`](README.md#L35)：<br>1. 僅支援寫死的 9 節點種子資料，無 CLI 指令可新增 Evidence / Claim / Decision / Dependency。<br>2. `SET e.status = $status` 直接覆寫狀態，缺乏時間戳記、撤回原因與歷史事件紀錄（`restore` 後痕跡完全消失，與「DecisionTrace」命名精神落差大）。<br>3. `report()` 未揭露各 Claim 剩餘有效證據數（`valid_evidence_count`），審查者無法區分「完全無有效證據」與「尚有替代有效證據」。<br>4. 無決策已複審狀態（`review_status`），亦未提示孤立無證據（ungrounded）的 Claim。 | 在競賽評分「Relate and connected context (30%)」與「Usefulness (20%)」上表現受限，難以說服評審其具備真實工作流價值。 |
+| **F-06** | **Medium** | Cypher 查詢效率與可讀性 | [`app.py:25-27`](app.py#L25-L27) 將 `WHERE e.status = 'withdrawn'` 置於第二個 `MATCH` 之後。 | 可能導致引擎先對所有有效證據展開 `*0..8` 路徑後才過濾，降低大型圖譜查詢效率與語意清晰度。 |
+| **F-07** | **Medium** | 依賴與可重現性 | [`requirements.txt:1`](requirements.txt#L1) 僅包含 `relate-db`，未鎖定版本。 | 未來套件升級可能破壞相容性，無法保證評審端重現與開發時完全一致的環境。 |
+| **F-08** | **Medium** | 測試覆蓋嚴重不足 | [`test_app.py:1-28`](test_app.py#L1-L28) 僅有 1 個測試函式 `test_persistence_and_impact`，完全未測 CLI (`main()`)、無效狀態、重複 ID、鑽石依賴、循環依賴、8/9 hop 邊界、多重證據、部分還原、Cypher Injection、還原後重開持久化及 companion files 檢查。 | 無法提供足夠的回歸防護與品質保證證據。 |
+| **F-09** | **Low** | 決定性排序與 Schema 邊界 | 1. `EDGES`（[`app.py:31`](app.py#L31)）為 `ORDER BY source, target`，未包含 `relation`，若兩節點間有多種關係，輸出順序可能不確定；且未限定節點標籤。<br>2. `set_status`（[`app.py:47-50`](app.py#L47-L50)）讀與寫分兩句非原子執行，且對資料庫未建立 `id` 唯一性約束；重複將已撤回的證據設為 `withdrawn` 亦無提示。 | 邊緣情況下 JSON 輸出順序不穩定或產生非預期重複操作。 |
 | **F-10** | **Low** | 安全與輸入健壯性 | **正面肯定**：`set_status` 使用參數化查詢（`$id`、`$status`），有效防範字串拼接型 Cypher Injection。<br>**待補強點**：`--db ""` 會被 `Path("")` 解析為當前目錄 `.`，可能誤開當前工作目錄；缺乏對無寫入權限或損毀 `.rl` 檔案的友善錯誤處理；無 `evidence_id` 格式/長度檢查。 | 使用者誤傳空路徑或損毀檔案時會出現未處理的 Python Traceback。 |
 
 ---
@@ -123,7 +123,7 @@ DecisionTrace 旨在追蹤「當支撐某個主張（`Claim`）的證據（`Evid
 - **官方截止時間**：`2026-12-11 18:00 PST`（即 `2026-12-12 10:00 Asia/Taipei`）；評審期 `2026-12-12` 至 `2026-12-16`；得獎公布 `2026-12-17`。
 - **必備交付物檢查表**：
   1. **公開 GitHub Repository 且必須加上 topic `relate`**：**未驗證**（目前僅檢視本地 worktree，尚未確認遠端 GitHub 可見性與 topic 標籤）。
-  2. **清晰的 `README.md` 與 AI/API 揭露**：**草稿階段**（目前 [`README.md`](file:///Users/qishaowei/Desktop/DecisionTrace-Gemini/README.md) 仍標註「未執行驗證」與「draft」AI 揭露）。
+  2. **清晰的 `README.md` 與 AI/API 揭露**：**草稿階段**（目前 [`README.md`](README.md) 仍標註「未執行驗證」與「draft」AI 揭露）。
   3. **實際運行 Relate 的程式碼**：**未驗證**（環境尚無 `relate-db`）。
   4. **可供評審檢視的持久化 Relate store（`.rl` 或目錄）**：**缺失**（`data/decisions.rl` 尚未產生與檢查）。
   5. **1–2 分鐘 Demo 影片（無須登入或付費即可觀看）**：**缺失**。
@@ -141,7 +141,7 @@ DecisionTrace 旨在追蹤「當支撐某個主張（`Claim`）的證據（`Evid
 
 ## 6. 相關工具比較（含出處，避免無根據宣稱新穎性）
 
-依據 [`HANDOFF.md`](file:///Users/qishaowei/Desktop/DecisionTrace-Gemini/HANDOFF.md) 要求，以下對比既有理論與工具，作為產品定位與避免不實宣稱的依據：
+依據 [`HANDOFF.md`](HANDOFF.md) 要求，以下對比既有理論與工具，作為產品定位與避免不實宣稱的依據：
 
 | 理論 / 工具 | 定位與核心機制 | 參考來源 | 與 DecisionTrace 的差異與啟示 |
 | :--- | :--- | :--- | :--- |
@@ -155,18 +155,18 @@ DecisionTrace 旨在追蹤「當支撐某個主張（`Claim`）的證據（`Evid
 
 ## 7. 實際執行的命令與測試結果（100% 實測紀錄）
 
-以下所有指令皆於審查工作目錄 `/Users/qishaowei/Desktop/DecisionTrace-Gemini` 實際執行，結果一字不改如實記錄：
+以下所有指令皆於審查工作目錄 `<repo-root>` 實際執行，結果一字不改如實記錄：
 
 | 序號 | 執行指令 | 結束碼 / 狀態 | 實際輸出摘要 |
 | :--- | :--- | :--- | :--- |
-| 1 | `pwd` | `0` | `/Users/qishaowei/Desktop/DecisionTrace-Gemini` |
-| 2 | 沙箱內 `git status` | `128`（沙箱權限隔離） | `fatal: not a git repository: (null)`（因 `.git` 為 worktree 檔案，指向沙箱外的 `/Users/qishaowei/Desktop/DecisionTrace/.git/worktrees/DecisionTrace-Gemini`） |
+| 1 | `pwd` | `0` | `<repo-root>` |
+| 2 | 沙箱內 `git status` | `128`（沙箱權限隔離） | `fatal: not a git repository: (null)`（因 `.git` 為 worktree 檔案，指向沙箱外的 `<main-repo>/.git/worktrees/<review-worktree>`） |
 | 3 | 授權讀取 Git 狀態：`git status -sb && git branch -vv && git log -n 10 --format="%H %ci %d %s"` | `0` | 分支 `gemini/review`，working tree clean；`e1858bd4c373589e1b8e215379694e190a590292 2026-12-11 20:32:45 +0800 (HEAD -> gemini/review, origin/main, main, claude/core) Initial DecisionTrace prototype` |
-| 4 | `python3 --version` 與跨直譯器檢查（`/opt/homebrew/bin/python3.10`、`3.12`、`3.14`、`/usr/bin/python3`） | `0`（匯入皆失敗） | 預設 `Python 3.14.0`（`/Library/Frameworks/Python.framework/Versions/3.14/bin/python3`）；所有已安裝直譯器（`3.9.6`、`3.10.22`、`3.12.14`、`3.14.0`、`3.14.6`）匯入 `relate` 皆回傳 `ModuleNotFoundError: No module named 'relate'` |
+| 4 | `python3 --version` 與跨直譯器檢查（Homebrew `3.10`、`3.12`、`3.14` 與系統 `/usr/bin/python3`） | `0`（匯入皆失敗） | 預設 `Python 3.14.0`（macOS python.org build）；所有已安裝直譯器（`3.9.6`、`3.10.22`、`3.12.14`、`3.14.0`、`3.14.6`）匯入 `relate` 皆回傳 `ModuleNotFoundError: No module named 'relate'` |
 | 5 | `python3 -m py_compile app.py test_app.py` | `0`（PASS） | `py_compile OK` |
 | 6 | `python3 -m unittest -v` | `1`（**FAIL / ERROR**） | `ImportError: Failed to import test module: test_app` / `ModuleNotFoundError: No module named 'relate'`（`Ran 1 test in 0.000s`, `FAILED (errors=1)`） |
 | 7 | `python3 -B app.py --help` | `0`（PASS） | 正常顯示 `usage: app.py [-h] [--db DB] {init,report,withdraw,restore} ...` |
-| 8 | `python3 -B -c "import app; ..."`（驗證 `DEFAULT_DB` 與無效狀態防呆） | `0`（PASS） | `DEFAULT_DB: /Users/qishaowei/Desktop/DecisionTrace-Gemini/data/decisions.rl`<br>`DEFAULT_DB exists: False`<br>`set_status invalid check OK: Unknown evidence status` |
+| 8 | `python3 -B -c "import app; ..."`（驗證 `DEFAULT_DB` 與無效狀態防呆） | `0`（PASS） | `DEFAULT_DB: <repo-root>/data/decisions.rl`<br>`DEFAULT_DB exists: False`<br>`set_status invalid check OK: Unknown evidence status` |
 
 ---
 
