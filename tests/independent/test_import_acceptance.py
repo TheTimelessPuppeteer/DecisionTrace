@@ -1,6 +1,8 @@
 """Independent G-005 / F-002 acceptance tests for custom JSON graph import (decisiontrace.graph v1)."""
+import contextlib
 import hashlib
 import http.client
+import io
 import json
 import os
 import shutil
@@ -458,28 +460,12 @@ class ImportEdgeCasesAcceptanceTest(unittest.TestCase):
             jf = write_json(t, 'dot_ids.json', doc)
             db = t / 'dots.rl'
             proc = run_cli(db, 'import-json', str(jf))
-            if proc.returncode != 0:
-                return
-            srv = HTTPServer(('127.0.0.1', 0), ui.make_handler(db))
-            port = srv.server_address[1]
-            threading.Thread(target=srv.serve_forever, daemon=True).start()
-            try:
-                for eid in ('.', '..'):
-                    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=10)
-                    try:
-                        conn.request(
-                            'POST',
-                            f'/api/withdraw/{eid}',
-                            headers={'Host': f'127.0.0.1:{port}', 'Origin': f'http://127.0.0.1:{port}'},
-                        )
-                        resp = conn.getresponse()
-                        resp.read()
-                        self.assertEqual(resp.status, 200, f'Dot-segment ID {eid!r} must work in UI or be rejected at import')
-                    finally:
-                        conn.close()
-            finally:
-                srv.shutdown()
-                srv.server_close()
+            self.assertNotEqual(proc.returncode, 0, 'Reserved dot-segment IDs "." and ".." must be refused')
+            self.assertIn('reserved', proc.stderr.lower())
+            self.assertIn("'.'", proc.stderr)
+            self.assertIn("'..'", proc.stderr)
+            self.assertFalse(db.exists(), 'Destination store must not be created for reserved dot IDs')
+            self.assertEqual([p.name for p in t.iterdir()], ['dot_ids.json'], 'No staging directory may remain')
 
     def test_edge03_unicode_legitimate_and_control_boundaries(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -530,13 +516,25 @@ class ImportEdgeCasesAcceptanceTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
             db = t / 'pub.rl'
+            stderr_buf = io.StringIO()
             with mock.patch.object(app, 'report', side_effect=RuntimeError('simulated post-publish read error')):
                 with mock.patch.object(sys, 'argv', ['app.py', '--db', str(db), 'import-json', str(NORTH_STAR_JSON)]):
-                    with self.assertRaises(SystemExit) as ctx:
-                        app.main()
-            msg = str(ctx.exception)
+                    with contextlib.redirect_stderr(stderr_buf):
+                        with self.assertRaises(SystemExit) as ctx:
+                            app.main()
+            self.assertEqual(ctx.exception.code, 3)
+            err = stderr_buf.getvalue()
+            self.assertIn('import succeeded', err.lower())
+            self.assertIn('was created', err.lower())
+            self.assertIn('follow-up report failed', err.lower())
+            self.assertIn('RuntimeError', err)
             self.assertTrue(db.exists(), 'Published store should remain intact')
-            self.assertIn('published', msg.lower(), 'Error after publish should clarify store was already published')
+            with relate.connect(str(db), read_only=True) as conn:
+                rep = app.report(conn)
+            self.assertEqual(len(rep['evidence']), 6)
+            self.assertEqual(len(rep['claims']), 4)
+            self.assertEqual(len(rep['decisions']), 5)
+            self.assertEqual(len(rep['edges']), 15)
 
 
 if __name__ == '__main__':
