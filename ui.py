@@ -3,17 +3,38 @@ import argparse
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 from app import DEFAULT_DB, report, set_status
 
 ACTIONS = {'withdraw': 'withdrawn', 'restore': 'valid'}
+LOOPBACK_NAMES = ('127.0.0.1', 'localhost')
+
+
+def allowed_hosts(port):
+    """Host header values accepted for a server bound to 127.0.0.1:port."""
+    hosts = {f'{name}:{port}' for name in LOOPBACK_NAMES}
+    return hosts | set(LOOPBACK_NAMES) if port == 80 else hosts
+
+
+def check_request(method, host, origin, port):
+    """Return (status, error) to refuse a request, or None to allow it.
+    Host must be a loopback name with the server's own port (blocks DNS rebinding) on every request.
+    Browser mutations must also carry an Origin from that same fixed set; arbitrary matching
+    Host/Origin pairs are not accepted. Non-browser clients (curl) send no Origin."""
+    if (host or '').lower() not in allowed_hosts(port):
+        return 403, 'host not allowed: the UI only answers on 127.0.0.1 or localhost'
+    if method == 'POST' and origin is not None and origin.lower() not in {f'http://{h}' for h in allowed_hosts(port)}:
+        return 403, 'cross-origin request refused'
+    return None
 
 
 def handle(db, method, path):
     """Return (status, payload) for an API request; each call opens and closes the Relate store.
     Reports open it read-only; the store is never created or seeded here (use `python app.py init`)."""
     import relate
-    parts = path.split('?')[0].strip('/').split('/')
+    # Split the parsed path first, then percent-decode each segment, so an encoded '/' stays inside an ID.
+    parts = [unquote(part) for part in urlsplit(path).path.strip('/').split('/')]
     is_report = method == 'GET' and parts == ['api', 'report']
     is_action = method == 'POST' and len(parts) == 3 and parts[0] == 'api' and parts[1] in ACTIONS
     if not (is_report or is_action):
@@ -65,6 +86,8 @@ button{font:inherit;padding:4px 10px;border-radius:6px;border:1px solid var(--li
 const COLS = {Evidence: 130, Claim: 450, Decision: 770};
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const titleOf = (n, kind) => n.title == null || n.title === '' ? `(untitled ${kind.toLowerCase()})` : String(n.title);
+const emptyRow = (cols, text) => `<tr><td colspan="${cols}">${text}</td></tr>`;
 
 async function call(method, url) {
   const res = await fetch(url, {method});
@@ -85,7 +108,8 @@ function render(data) {
   const nodes = {};
   const add = (kind, list) => list.forEach((n, i) => nodes[n.id] = {...n, kind, x: COLS[kind], y: 50 + i * 90});
   add('Evidence', data.evidence); add('Claim', data.claims); add('Decision', data.decisions);
-  const h = Math.max(...Object.values(nodes).map(n => n.y)) + 60;
+  const list = Object.values(nodes);
+  const h = list.length ? Math.max(...list.map(n => n.y)) + 60 : 120;
   const svg = document.getElementById('graph');
   svg.setAttribute('viewBox', `0 0 960 ${h}`);
   const fill = n => n.kind === 'Evidence' ? css(status[n.id] === 'withdrawn' ? '--bad' : '--ok')
@@ -108,21 +132,28 @@ function render(data) {
     out += `<path d="${d}" fill="none" stroke="${css('--line')}" stroke-width="1.5" marker-end="url(#arr)"/>`;
     out += `<text x="${lx}" y="${ly}" font-size="10" text-anchor="middle" fill="${css('--muted')}">${esc(e.relation)}</text>`;
   }
-  for (const n of Object.values(nodes)) {
+  if (!list.length) {
+    out += `<text x="480" y="56" font-size="14" text-anchor="middle" fill="${css('--muted')}">This store has no evidence, claims or decisions.</text>`;
+    out += `<text x="480" y="80" font-size="12" text-anchor="middle" fill="${css('--muted')}">Run python app.py --db PATH init on an empty store to load the demo graph.</text>`;
+  }
+  for (const n of list) {
+    const title = titleOf(n, n.kind);
     out += `<rect x="${n.x - 95}" y="${n.y - 26}" width="190" height="52" rx="8" fill="${fill(n)}"/>`;
     out += `<text x="${n.x}" y="${n.y - 6}" font-size="12" font-weight="700" text-anchor="middle" fill="#fff">${esc(n.kind)} ${esc(n.id)}</text>`;
-    out += `<text x="${n.x}" y="${n.y + 12}" font-size="11" text-anchor="middle" fill="#fff">${esc(n.title.length > 28 ? n.title.slice(0, 27) + '…' : n.title)}</text>`;
+    out += `<text x="${n.x}" y="${n.y + 12}" font-size="11" text-anchor="middle" fill="#fff">${esc(title.length > 28 ? title.slice(0, 27) + '…' : title)}</text>`;
   }
   svg.innerHTML = out;
 
   document.getElementById('evidence').innerHTML = '<tr><th>ID</th><th>Title</th><th>Status</th><th></th></tr>' +
-    data.evidence.map(e => `<tr><td>${esc(e.id)}</td><td>${esc(e.title)}</td><td><span class="tag t-${esc(e.status)}">${esc(e.status)}</span></td>` +
+    (data.evidence.length ? '' : emptyRow(4, 'No evidence in this store.')) +
+    data.evidence.map(e => `<tr><td>${esc(e.id)}</td><td>${esc(titleOf(e, 'Evidence'))}</td><td><span class="tag t-${esc(e.status)}">${esc(e.status)}</span></td>` +
       `<td><button data-act="${e.status === 'withdrawn' ? 'restore' : 'withdraw'}" data-id="${esc(e.id)}">${e.status === 'withdrawn' ? 'Restore' : 'Withdraw'}</button></td></tr>`).join('');
   document.getElementById('decisions').innerHTML = '<tr><th>ID</th><th>Title</th><th>Flag</th></tr>' +
+    (data.decisions.length ? '' : emptyRow(3, 'No decisions in this store.')) +
     data.decisions.map(d => {
       const k = d.impact;
       const label = {direct: 'review: direct', downstream: 'review: downstream', none: 'no withdrawal flag'}[k];
-      return `<tr><td>${esc(d.id)}</td><td>${esc(d.title)}</td><td><span class="tag t-${k}">${label}</span></td></tr>`;
+      return `<tr><td>${esc(d.id)}</td><td>${esc(titleOf(d, 'Decision'))}</td><td><span class="tag t-${k}">${label}</span></td></tr>`;
     }).join('');
   document.getElementById('paths').innerHTML = data.impact_paths.length
     ? '<tr><th>Withdrawn evidence</th><th>Claim</th><th>Directly relying decision</th><th>Affected decision</th></tr>' +
@@ -154,20 +185,22 @@ def make_handler(db):
             self.end_headers()
             self.wfile.write(data)
 
-        def _api(self, method):
-            origin = self.headers.get('Origin')
-            if method == 'POST' and origin and origin != f'http://{self.headers.get("Host")}':
-                return self._send(403, json.dumps({'error': 'cross-origin request refused'}), 'application/json')
-            status, payload = handle(db, method, self.path)
+        def _dispatch(self, method):
+            refused = check_request(method, self.headers.get('Host'), self.headers.get('Origin'),
+                                    self.server.server_address[1])
+            if refused:
+                status, payload = refused[0], {'error': refused[1]}
+            elif method == 'GET' and urlsplit(self.path).path in ('/', '/index.html'):
+                return self._send(200, PAGE, 'text/html; charset=utf-8')
+            else:
+                status, payload = handle(db, method, self.path)
             self._send(status, json.dumps(payload, ensure_ascii=False), 'application/json; charset=utf-8')
 
         def do_GET(self):
-            if self.path in ('/', '/index.html'):
-                return self._send(200, PAGE, 'text/html; charset=utf-8')
-            self._api('GET')
+            self._dispatch('GET')
 
         def do_POST(self):
-            self._api('POST')
+            self._dispatch('POST')
 
     return Handler
 

@@ -20,16 +20,24 @@ python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
 python -m unittest -v
-python app.py init
-python app.py withdraw E2
-python app.py report
-python app.py restore E2
-python ui.py            # local UI at http://127.0.0.1:8000 (Ctrl+C to stop)
 ```
+
+### Interactive demo on an independent copy (keeps the committed store pristine)
+`withdraw` and `restore` write to the store they open, so run the demo against a copy. `demo/` is git-ignored.
+
+```sh
+mkdir -p demo && cp data/decisions.rl demo/decisions.rl   # fresh copy of the synthetic store
+python app.py --db demo/decisions.rl withdraw E2
+python app.py --db demo/decisions.rl report
+python app.py --db demo/decisions.rl restore E2
+python ui.py --db demo/decisions.rl   # local UI at http://127.0.0.1:8000 or http://localhost:8000 (Ctrl+C to stop)
+```
+
+To reset, copy `data/decisions.rl` over `demo/decisions.rl` again. `python app.py --db demo/other.rl init` also builds an equivalent fresh store. If you ran commands without `--db` and modified the committed store, restore it with `git checkout data/decisions.rl`.
 
 Verified demo (relate-db 1.6.0, see `VERIFICATION.md`): E2 withdrawal flags D1 (`REVIEW REQUIRED (DIRECT)`) and D2 (`REVIEW REQUIRED (DOWNSTREAM)`); D3 remains `NO WITHDRAWAL FLAG`. Reopening the store in a new process preserves the withdrawal. Restoring E2 clears those flags.
 
-The UI (`ui.py`, stdlib only, bound to 127.0.0.1) draws the Evidence → Claim → Decision graph from edges read from Relate, with Withdraw/Restore buttons and direct/downstream review flags. Use `python ui.py --db /path/to/other.rl --port 8000` to point it elsewhere.
+The UI (`ui.py`, stdlib only, bound to 127.0.0.1) draws the Evidence → Claim → Decision graph from edges read from Relate, with Withdraw/Restore buttons and direct/downstream review flags. Use `--db` and `--port` to point it elsewhere. Every request must carry `Host: 127.0.0.1:<port>` or `Host: localhost:<port>`; other Host values are refused (403), which blocks DNS rebinding. Mutations from a browser must also send an `Origin` of `http://127.0.0.1:<port>` or `http://localhost:<port>`. Non-browser clients such as `curl` send no Origin and are accepted.
 
 **Direct vs downstream.** *Direct*: the decision itself `RELIES_ON` a claim supported by withdrawn evidence. *Downstream*: the decision only `DEPENDS_ON` (transitively) a directly affected decision. If both apply, direct wins.
 
@@ -39,7 +47,7 @@ The UI (`ui.py`, stdlib only, bound to 127.0.0.1) draws the Evidence → Claim �
 `data/decisions.rl` is a committed synthetic demo store in its clean seeded state (all evidence valid). Relate keeps the WAL inside the single `.rl` file; no companion files were created. Tests use temporary stores and never touch it. Never commit real personal records or credentials. Use `--db /path/to/other.rl` before the subcommand to select a separate database. `init` is non-destructive and seeds an empty graph only. Only `init` creates or seeds a store. `report` opens the store read-only and never writes. `report`, `withdraw`, `restore` and `ui.py` refuse to run on a missing store instead of creating one.
 
 ## Status / limitations
-Real Relate integration verified on macOS arm64, Python 3.14.0, relate-db 1.6.0 (9 tests: persistence, multi-process CLI, read-only report, 8-hop boundary and truncation warning, cycles, diamonds, duplicates, direct/downstream, UI API); other platforms not yet tested. Only the built-in seed graph can be used; there is no command to add or edit evidence, claims or decisions. No agent integration. The eight-hop bound is intentional for the demo, not suitable as an unlimited guarantee (see above). Status changes overwrite current state rather than maintaining an immutable history. Product usefulness and novelty are hypotheses. This is not yet a submission-ready project.
+Real Relate integration verified on macOS arm64, Python 3.14.0, relate-db 1.6.0 (17 tests: persistence, multi-process CLI, read-only report, 8-hop boundary and truncation warning, cycles, diamonds, duplicates, direct/downstream, UI API, UI rendering edge cases, Host/Origin validation, percent-encoded IDs). Antigravity's independent suite also passes 21/21 against this code (see `VERIFICATION.md`); other platforms not yet tested. Only the built-in seed graph can be used; there is no command to add or edit evidence, claims or decisions. No agent integration. The eight-hop bound is intentional for the demo, not suitable as an unlimited guarantee (see above). Status changes overwrite current state rather than maintaining an immutable history. Product usefulness and novelty are hypotheses. This is not yet a submission-ready project.
 
 ## References
 - https://relatedb.ai/docs/get-started/python/
@@ -47,4 +55,17 @@ Real Relate integration verified on macOS arm64, Python 3.14.0, relate-db 1.6.0 
 - https://relate.devpost.com/rules
 
 ## AI disclosure (draft; update before submission)
-ChatGPT assisted with the initial design, code, documentation, and tests, and reviewed Claude Code's C-001 plan. Claude Code (Claude Opus 5.5) installed and ran real relate-db 1.6.0, extended the tests, wrote `ui.py`, `AGENTS.md` and `VERIFICATION.md`, and updated this README. Gemini/Antigravity review has not occurred yet.
+The human project owner sets direction and approves merges and submission. AI tools contributed as follows; each worked on its own branch or worktree.
+- **ChatGPT**: initial product design, prototype code (`app.py`, the first `test_app.py`), first README and `HANDOFF.md`. It also reviewed and amended Claude Code's C-001 plan, reviewed Antigravity's G-003 acceptance results, and specified the C-002 fixes.
+- **Claude Code (Claude Opus 5.5)**, branch `claude/core`, tasks C-001 and C-002:
+  - installed and ran real relate-db 1.6.0 and pinned the version
+  - extended the tests
+  - made `report` read-only and added direct/downstream classification and hop-limit disclosure
+  - wrote `ui.py` and fixed the UI defects UI-01 to UI-04
+  - wrote `AGENTS.md` and `VERIFICATION.md`, and updated this README
+- **Antigravity (Gemini)**, branch `gemini/review`:
+  - independent technical review (`REVIEW.md`, G-001) and independent test report (`INDEPENDENT_TESTS.md`, G-002)
+  - G-003 regression acceptance of commit `8ad4560`, which found UI-01 to UI-04
+  - wrote the independent test suite `tests/independent/`
+
+Statements about Antigravity's work are taken from its reports. The G-003 report and test suite were not yet committed to `gemini/review` when this was written.

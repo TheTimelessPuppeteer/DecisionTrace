@@ -1,14 +1,19 @@
 import hashlib
+import http.client
 import json
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from collections import Counter
+from http.server import HTTPServer
 from pathlib import Path
 import relate
 from app import IMPACT, seed, set_status, report, rows
-from ui import handle
+from ui import PAGE, check_request, handle, make_handler
 
 APP = Path(__file__).resolve().parent / 'app.py'
 
@@ -171,6 +176,169 @@ class UiApiTest(unittest.TestCase):
             self.assertEqual(handle(db, 'GET', '/api/unknown')[0], 404)
             status, data = handle(db, 'POST', '/api/restore/E2')
             self.assertEqual((status, data['impact_paths']), (200, []))
+
+
+def sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+class UiPathDecodingTest(unittest.TestCase):
+    """UI-04: percent-encoded evidence IDs are decoded after the path is parsed."""
+
+    def test_encoded_ids_round_trip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / 'enc.rl'
+            with relate.connect(str(db)) as conn:
+                conn.execute("CREATE (:Evidence {id:'E 99', title:'Space', status:'valid'}), "
+                             "(:Evidence {id:'A/B', title:'Slash', status:'valid'})")
+            status, data = handle(db, 'POST', '/api/withdraw/E%2099')
+            self.assertEqual(status, 200)
+            self.assertEqual({e['id']: e['status'] for e in data['evidence']}, {'A/B': 'valid', 'E 99': 'withdrawn'})
+            status, data = handle(db, 'POST', '/api/withdraw/A%2FB?x=1')
+            self.assertEqual(status, 200)
+            self.assertEqual(next(e['status'] for e in data['evidence'] if e['id'] == 'A/B'), 'withdrawn')
+            self.assertEqual(handle(db, 'POST', '/api/restore/E%2099')[0], 200)
+
+    def test_encoded_injection_stays_a_parameter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / 'inj.rl'
+            with relate.connect(str(db)) as conn:
+                seed(conn)
+            status, data = handle(db, 'POST', "/api/withdraw/E2'%7D)%20MATCH%20(n)%20DETACH%20DELETE%20n%20%2F%2F")
+            self.assertEqual(status, 400)
+            self.assertIn("E2'}) MATCH (n) DETACH DELETE n //", data['error'])
+            with relate.connect(str(db), read_only=True) as conn:
+                self.assertEqual(conn.execute('MATCH (n) RETURN count(n) AS n').single()['n'], 9)
+
+
+class UiHostOriginTest(unittest.TestCase):
+    """UI-03: Host validated on every request (DNS rebinding); strict Origin on browser mutations."""
+
+    def test_check_request_rules(self):
+        ok = [('GET', '127.0.0.1:8000', None), ('GET', 'localhost:8000', None), ('GET', 'LOCALHOST:8000', None),
+              ('POST', '127.0.0.1:8000', None), ('POST', '127.0.0.1:8000', 'http://127.0.0.1:8000'),
+              ('POST', 'localhost:8000', 'http://localhost:8000')]
+        for method, host, origin in ok:
+            self.assertIsNone(check_request(method, host, origin, 8000), (method, host, origin))
+        refused = [('GET', 'evil.example:8000', None), ('GET', None, None), ('GET', '127.0.0.1:9999', None),
+                   ('GET', '127.0.0.1', None), ('GET', '127.0.0.1.evil.example:8000', None),
+                   ('POST', 'evil.example:8000', 'http://evil.example:8000'),
+                   ('POST', '127.0.0.1:8000', 'http://evil.example'), ('POST', '127.0.0.1:8000', 'null'),
+                   ('POST', '127.0.0.1:8000', 'http://127.0.0.1:9999'), ('POST', '127.0.0.1:8000', 'https://127.0.0.1:8000')]
+        for method, host, origin in refused:
+            self.assertEqual(check_request(method, host, origin, 8000)[0], 403, (method, host, origin))
+
+    def test_live_server(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / 'live.rl'
+            shutil.copy2(Path(__file__).resolve().parent / 'data' / 'decisions.rl', db)
+            server = HTTPServer(('127.0.0.1', 0), make_handler(db))
+            port = server.server_address[1]
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+
+            def request(method, path, headers=None):
+                conn = http.client.HTTPConnection('127.0.0.1', port, timeout=10)
+                try:
+                    conn.request(method, path, headers=headers or {})
+                    resp = conn.getresponse()
+                    return resp.status, resp.read().decode('utf-8')
+                finally:
+                    conn.close()
+
+            try:
+                before = sha(db)
+                for path in ('/', '/api/report'):
+                    self.assertEqual(request('GET', path, {'Host': f'evil.example:{port}'})[0], 403)
+                self.assertEqual(request('POST', '/api/withdraw/E2', {'Host': f'evil.example:{port}',
+                                                                      'Origin': f'http://evil.example:{port}'})[0], 403)
+                status, body = request('POST', '/api/withdraw/E2', {'Origin': 'null'})
+                self.assertEqual((status, json.loads(body)['error']), (403, 'cross-origin request refused'))
+                self.assertEqual(sha(db), before, 'refused requests must not write')
+                # Ordinary localhost browser use still works.
+                status, body = request('GET', '/', {'Host': f'localhost:{port}'})
+                self.assertEqual(status, 200)
+                self.assertIn('<svg id="graph"', body)
+                status, body = request('POST', '/api/withdraw/E2', {'Origin': f'http://127.0.0.1:{port}'})
+                self.assertEqual(status, 200)
+                self.assertEqual([d['impact'] for d in json.loads(body)['decisions']], ['direct', 'downstream', 'none'])
+                # Non-browser client (no Origin), e.g. curl.
+                status, body = request('POST', '/api/restore/E2')
+                self.assertEqual((status, json.loads(body)['impact_paths']), (200, []))
+            finally:
+                server.shutdown()
+                server.server_close()
+
+
+def render_page(payload):
+    """Run the page's real render(data) in Node with a minimal DOM stub; return element state."""
+    script = re.search(r'<script>(.*?)</script>', PAGE, re.S).group(1)
+    script = script.replace('\nload();\n', '\n')
+    driver = '''
+const vm = require('vm');
+const els = {};
+const el = () => ({attrs: {}, textContent: '', innerHTML: '', setAttribute(k, v) { this.attrs[k] = String(v); }});
+const ctx = {document: {documentElement: {}, getElementById: id => els[id] || (els[id] = el()), addEventListener() {}},
+             getComputedStyle: () => ({getPropertyValue: v => v}), matchMedia: () => ({addEventListener() {}})};
+vm.runInNewContext(%s, ctx);
+ctx.render(%s);
+console.log(JSON.stringify({viewBox: els.graph.attrs.viewBox, svg: els.graph.innerHTML,
+                            evidence: els.evidence.innerHTML, decisions: els.decisions.innerHTML}));
+''' % (json.dumps(script), json.dumps(payload))
+    proc = subprocess.run(['node', '-e', driver], capture_output=True, text=True, timeout=15)
+    if proc.returncode:
+        raise AssertionError(proc.stderr)
+    return json.loads(proc.stdout)
+
+
+@unittest.skipUnless(shutil.which('node'), 'node not installed; JS render tests need Node.js')
+class UiRenderTest(unittest.TestCase):
+    """UI-01 / UI-02: the real inline render(data), fed reports produced by real Relate."""
+
+    def report_for(self, *statements):
+        with tempfile.TemporaryDirectory() as tmp:
+            with relate.connect(str(Path(tmp) / 'r.rl')) as conn:
+                for statement in statements:
+                    conn.execute(statement)
+                return report(conn)
+
+    def test_missing_titles_use_fallback_label(self):
+        data = self.report_for("CREATE (:Evidence {id:'E1', status:'withdrawn'})-[:SUPPORTS]->(:Claim {id:'C1'})"
+                               "<-[:RELIES_ON]-(:Decision {id:'D1'})")
+        self.assertIsNone(data['evidence'][0]['title'])
+        out = render_page(data)
+        self.assertEqual(out['svg'].count('<rect '), 3)
+        for label in ('(untitled evidence)', '(untitled claim)', '(untitled decision)'):
+            self.assertIn(label, out['svg'])
+        self.assertIn('(untitled evidence)', out['evidence'])
+        self.assertIn('(untitled decision)', out['decisions'])
+
+    def test_titles_remain_escaped(self):
+        data = self.report_for("CREATE (:Evidence {id:'E1', title:'<img src=x onerror=alert(1)>', status:'valid'}), "
+                               "(:Decision {id:'D<1>', title:''})")
+        out = render_page(data)
+        for html in (out['svg'], out['evidence']):
+            self.assertNotIn('<img', html)
+            self.assertIn('&lt;img src=x onerror=alert(1)&gt;', html)
+        self.assertIn('D&lt;1&gt;', out['decisions'])
+        self.assertIn('(untitled decision)', out['decisions'])
+
+    def test_empty_graph_has_finite_viewbox_and_message(self):
+        out = render_page(self.report_for())
+        self.assertEqual(out['viewBox'], '0 0 960 120')
+        self.assertIn('This store has no evidence, claims or decisions.', out['svg'])
+        self.assertIn('No evidence in this store.', out['evidence'])
+        self.assertIn('No decisions in this store.', out['decisions'])
+
+    def test_demo_graph_layout_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / 'demo.rl'
+            shutil.copy2(Path(__file__).resolve().parent / 'data' / 'decisions.rl', db)
+            with relate.connect(str(db)) as conn:
+                set_status(conn, 'E2', 'withdrawn')
+                out = render_page(report(conn))
+        self.assertEqual(out['viewBox'], '0 0 960 290')
+        self.assertEqual(out['svg'].count('<rect '), 9)
+        self.assertNotIn('untitled', out['svg'])
 
 
 if __name__ == '__main__':
