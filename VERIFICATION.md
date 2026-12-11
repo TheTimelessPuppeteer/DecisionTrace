@@ -1,12 +1,50 @@
-# Verification log — tasks C-001, C-002, F-001 and F-001 round 2 (Claude Code)
+# Verification log — tasks C-001, C-002 and F-001 rounds 1–3 (Claude Code)
 
-**Current status (F-001 round 2, branch `claude/import`, PR #3, based on v0.1.0 `35eda86`):**
-- **77/77 tests pass**, all against real `relate-db==1.6.0`:
+**Current status (F-001 round 3, branch `claude/import`, PR #3, based on v0.1.0 `35eda86`):**
+- **78/78 tests pass**, all against real `relate-db==1.6.0`:
   - 17 `test_app.py` tests
   - 21 Antigravity tests, unmodified
-  - 39 import tests: the 29 from F-001 plus 10 new regression tests
+  - 40 import tests
 
-See the [F-001 round 2](#f-001-round-2--pr-3-review-fixes-chatgpt-f1-01f1-03) section, then [F-001](#f-001--custom-decision-graph-import-v020-work). The C-001 and C-002 history follows below them.
+See the [F-001 round 3](#f-001-round-3--edge-05-ordinary-exception-after-publish) section, then round 2 and F-001. The C-001 and C-002 history follows below them.
+
+## F-001 round 3 — EDGE-05 (ordinary exception after publish)
+Run on 2026-12-12 (Asia/Taipei) on macOS arm64 with Python 3.14.0, relate-db 1.6.0 and Node v22.23.1, against PR #3 head `11c1b13`. Antigravity's acceptance suite was taken from `origin/gemini/import-qa` `e731367`.
+
+**Reproduced.** `app.report` was patched to raise `RuntimeError('simulated post-publish read error')`, and `app.main()` ran `import-json`, as in Antigravity's EDGE-05. On `11c1b13` the `Imported 13 nodes and 12 relationships …` line was printed, then the `RuntimeError` escaped as a raw traceback with exit status 1. The store existed. The post-publish handler only caught `relate.Error` and `OSError`.
+
+**Fix (`app.py`, one `except` clause).** The post-publish report block now catches `Exception`, so `BaseException`, `KeyboardInterrupt` and `SystemExit` still propagate. The message now names the exception type: `The import succeeded and PATH was created, but the follow-up report failed: RuntimeError: …`, followed by `Do not re-import; …`. It still goes to stderr, with exit status **3**. Nothing else changed: no schema, validation or publish change.
+
+**Regression tests (`test_import.py`, `CliReportAfterImportTest`):**
+
+| Test | Covers |
+|---|---|
+| `test_report_failure_after_publish_says_store_exists` | Now runs as subtests for both `relate.OperationalError` and `RuntimeError`. For each, it checks exit 3, the `Imported …` and `import succeeded … was created … RuntimeError: …` messages, the absence of "nothing was written" and "Traceback", and empty stdout. It then confirms the store is **intact**: a fresh process's `report` matches every evidence, claim, decision and edge in `examples/custom.json` exactly. |
+| `test_interrupt_during_report_is_not_swallowed` (new) | A `KeyboardInterrupt` raised from the report propagates; it is not converted to exit 3. |
+
+On an unmodified `11c1b13` export these give `FAILED (failures=1, errors=1)`. The `RuntimeError` subtest errors because the exception escapes. The `OperationalError` subtest fails only on the new type-name wording.
+
+**Results:**
+```
+$ .venv/bin/python -B -m unittest -v                     # test_app (17) + test_import (40)
+Ran 57 tests in 3.453s
+OK
+$ .venv/bin/python -B -m unittest discover -s tests/independent -v
+Ran 21 tests in 3.506s
+OK
+```
+78/78 pass, with 0 failures, 0 errors and 0 skipped. `data/decisions.rl` SHA-256 was `6ba70566…6355` before and after.
+
+**Antigravity G-005 acceptance suite** (`e731367` `tests/independent/test_import_acceptance.py`) was run unmodified from a scratch export, with `DECISIONTRACE_TARGET_DIR` set to this worktree.
+
+| Target | Result |
+|---|---|
+| `11c1b13` (before) | 21 run, `failures=1, errors=1`. EDGE-05 ERROR: the `RuntimeError` escaped. EDGE-03 FAIL. |
+| this commit | 21 run, `failures=2`. EDGE-05 now FAILs on its own last assertion (details below). EDGE-03 FAIL is unchanged. The other 19 pass. |
+
+These two remaining failures are **not fixed here, by design**:
+- **EDGE-05:** the test asserts `'published' in str(ctx.exception)`. With exit status 3, `str(SystemExit(3))` is `'3'`. Putting the message in `SystemExit` (`sys.exit(msg)`) would force exit status 1, which conflicts with the requirement to keep exit 3 and report on stderr. The CLI behaviour the test targets does now work: the store exists, there's no traceback, exit is 3, and stderr says the import succeeded. I suggest the test capture stderr and assert `code == 3`. I did not modify Antigravity's test.
+- **EDGE-03:** the test expects the bidirectional override U+202E (category `Cf`) to be rejected in IDs. The schema currently allows `Cf` characters (round 2 limitation), and this task forbids schema changes. This needs an owner/ChatGPT decision.
 
 ## F-001 round 2 — PR #3 review fixes (ChatGPT F1-01…F1-03)
 Run on 2026-12-12 (Asia/Taipei) on macOS arm64 with Python 3.14.0, relate-db 1.6.0, Node v22.23.1 and headless Chrome 158.0.8127.109, against PR #3 head `dda0744`.

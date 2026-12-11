@@ -111,8 +111,9 @@ def main():
         try:
             with relate.connect(str(args.db), read_only=True) as conn:
                 print(json.dumps(report(conn), indent=2, ensure_ascii=False))
-        except (relate.Error, OSError) as exc:
-            print(f'The import succeeded and {args.db} was created, but the follow-up report failed: {exc}\n'
+        except Exception as exc:  # any report failure; KeyboardInterrupt/SystemExit still propagate
+            print(f'The import succeeded and {args.db} was created, but the follow-up report failed: '
+                  f'{type(exc).__name__}: {exc}\n'
                   f'Do not re-import; run `python app.py --db {args.db} report` instead.', file=sys.stderr)
             sys.exit(IMPORTED_REPORT_FAILED)
         return

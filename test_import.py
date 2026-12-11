@@ -435,27 +435,50 @@ class FilesystemErrorTest(ImportTestCase):
 class CliReportAfterImportTest(ImportTestCase):
     """F1-03: once the store is published, a failing report must not read as a failed import."""
 
-    def test_report_failure_after_publish_says_store_exists(self):
-        def broken_report(conn):
-            raise relate.OperationalError('simulated report failure')
-
+    def import_with_report_raising(self, exc, dest):
+        """Run `import-json` in-process with app.report raising exc; return (exit code, stdout, stderr)."""
         out, err = io.StringIO(), io.StringIO()
-        argv = ['app.py', '--db', str(self.dest), 'import-json', str(EXAMPLE)]
-        with mock.patch.object(sys, 'argv', argv), mock.patch.object(app, 'report', broken_report), \
+        argv = ['app.py', '--db', str(dest), 'import-json', str(EXAMPLE)]
+        with mock.patch.object(sys, 'argv', argv), mock.patch.object(app, 'report', side_effect=exc), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             with self.assertRaises(SystemExit) as ctx:
                 app.main()
-        self.assertEqual(ctx.exception.code, app.IMPORTED_REPORT_FAILED)
-        message = err.getvalue()
-        self.assertIn(f'Imported 13 nodes and 12 relationships into {self.dest}', message)
-        self.assertIn(f'The import succeeded and {self.dest} was created, but the follow-up report failed', message)
-        self.assertIn('Do not re-import', message)
-        self.assertNotIn('nothing was written', message)
-        self.assertEqual(out.getvalue(), '')
-        # The published store is complete and usable from a fresh process.
-        proc = run_app('--db', str(self.dest), 'report')
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(len(json.loads(proc.stdout)['edges']), 12)
+        return ctx.exception.code, out.getvalue(), err.getvalue()
+
+    def test_report_failure_after_publish_says_store_exists(self):
+        # A Relate error and an ordinary exception (Antigravity EDGE-05 injects RuntimeError) are reported alike.
+        source = json.loads(EXAMPLE.read_text(encoding='utf-8'))
+        for i, exc in enumerate([relate.OperationalError('simulated report failure'),
+                                 RuntimeError('simulated post-publish read error')]):
+            dest = self.tmp / f'published-{i}.rl'
+            with self.subTest(exc=type(exc).__name__):
+                code, out, message = self.import_with_report_raising(exc, dest)
+                self.assertEqual(code, app.IMPORTED_REPORT_FAILED)
+                self.assertIn(f'Imported 13 nodes and 12 relationships into {dest}', message)
+                self.assertIn(f'The import succeeded and {dest} was created, but the follow-up report failed: '
+                              f'{type(exc).__name__}: {exc}', message)
+                self.assertIn('Do not re-import', message)
+                self.assertNotIn('nothing was written', message)
+                self.assertNotIn('Traceback', message)
+                self.assertEqual(out, '')
+                # The published store is intact: a fresh process reads back exactly the imported graph.
+                proc = run_app('--db', str(dest), 'report')
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                data = json.loads(proc.stdout)
+                self.assertEqual(data['evidence'], sorted(source['evidence'], key=lambda n: n['id']))
+                self.assertEqual(data['claims'], sorted(source['claims'], key=lambda n: n['id']))
+                self.assertEqual([{'id': d['id'], 'title': d['title']} for d in data['decisions']],
+                                 sorted(source['decisions'], key=lambda n: n['id']))
+                self.assertEqual(sorted((e['relation'], e['source'], e['target']) for e in data['edges']),
+                                 sorted((r['type'], r['from'], r['to']) for r in source['relationships']))
+
+    def test_interrupt_during_report_is_not_swallowed(self):
+        argv = ['app.py', '--db', str(self.dest), 'import-json', str(EXAMPLE)]
+        with mock.patch.object(sys, 'argv', argv), mock.patch.object(app, 'report', side_effect=KeyboardInterrupt), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(KeyboardInterrupt):
+                app.main()
+        self.assertTrue(self.dest.exists())
 
 
 class FailureCleanupTest(ImportTestCase):
