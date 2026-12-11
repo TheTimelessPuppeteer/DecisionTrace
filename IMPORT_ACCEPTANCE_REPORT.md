@@ -75,3 +75,34 @@
 1. **Unicode BiDi 格式字元（`Cf` 類別）**：`graph_import.py` 目前過濾控制字元 `Cc` 與孤立代理 `Cs`，尚未過濾 `\u202e` 等 `Cf` 雙向覆寫字元（`EDGE-03` 該項子斷言未通過）。因本系統為本機開發者匯入自訂 JSON 且前端全面經 HTML 轉義，不構成合併阻斷。
 2. **平台與架構範圍**：僅於 macOS arm64、Python `3.14.0`、`relate-db==1.6.0` 完成實測；單寫入者架構、無歷史稽核表、`8-hop` 上限維持既有設計。
 3. **競賽最終提交前待辦（與 PR #3 合併獨立）**：錄製 1–2 分鐘 Demo 影片、確認公開 GitHub repo 掛上 `relate` topic、完成 Devpost 提交。
+
+
+---
+
+## 7. G-006 最終整合驗收結果（Final Integration Acceptance）
+
+### 7.1 整合基準與測試政策
+- **整合來源**：將 `origin/main`（`e04591773e7d59a693b22756fa89c857a4ae54bd`，已包含 PR #3 `fbb569e`）常規合併至 `gemini/import-qa`（零衝突，未改動任何核心程式碼或 Schema）。
+- **EDGE-03 已知限制拆分**：依專案擁有者核准之非阻斷已知限制，將 Unicode BiDi (`U+202E`, `Cf`) 斷言拆分為獨立的 `@unittest.expectedFailure` 案例 [`test_edge03_bidi_override_known_limitation`](tests/independent/test_import_acceptance.py)；其餘 `EDGE-03` 斷言（合法中文/Emoji 與 `Cc` 控制字元 `\x85` 拒絕且不建庫）維持為一般測試。**需明確聲明：`ui.py` 的 HTML escaping 僅防止 HTML/Script 注入，無法消除 Unicode 視覺欺騙（BiDi 重排）風險，且此限制並未宣稱已修復。**
+
+### 7.2 整合後全套實測統計（`relate-db==1.6.0`、Python `3.14.0`、Node.js `v22.23.1`）
+- **標準 `README` 測試指令**（`.venv/bin/python -B -m unittest -v`）：`Ran 57 tests in 3.454s` — **`OK`**（Exit Code `0`）。
+- **完整整合測試指令**（`test_app` + `test_import` + `tests/independent/` 全部 3 個模組）：
+  - **`Ran 100 tests in 10.398s` — `OK (expected failures=1)`**（Exit Code `0`）
+  - **一般通過（Ordinary Passes）**：**99**（Claude 工程測試 `57` + 原始獨立測試 `21` + `IQ-01`–`IQ-16` `16` + 一般 `EDGE` 測試 `5`）
+  - **預期失敗（Expected Failures）**：**1**（`test_edge03_bidi_override_known_limitation`）
+  - **非預期失敗 / 錯誤 / 跳過 / 非預期成功**：**0 / 0 / 0 / 0**
+- **展示資料庫與資料流驗證**：
+  - `data/decisions.rl` SHA-256 維持 `6ba70566963a8a42cf11abe682e74439489cf5653153a67e1e0246a3a45f6355` 完好無損。
+  - `examples/north-star-team.json`（15 節點 / 15 邊）之 `S-1` / `S-2` / `S-3`、撤回、還原、跨程序持久化及原始示範皆於隔離暫存目錄重測通過。
+
+### 7.3 1920×1080 瀏覽器實機與錄影量測
+- **實機操作**：於 `127.0.0.1:8780` 啟動 `ui.py` 載入匯入後之 15 節點 North Star 圖譜，`Withdraw E5` → 驗證 `D1`=`direct`、`D2..D4`=`downstream`、`D5`=`none` 與 4 條 `Impact paths` → `Restore E5` 全數恢復，測試後已關閉伺服器。
+- **1920×1080 實測高度與縮放分析**：
+  - `100%`：`<main>` 總高 `1478.60px`（`#graph` 底部 `818.54px`、`#evidence` 底部 `1187.37px`、`#decisions` 底部 `1094.58px`、`#paths` 底部 `1429.60px`），超出 `1080px` 視窗 `398.60px`。
+  - `80%`（`1182.88px`）與 `75%`（`1108.95px`，`#paths` 卡片底部 `1083.45px`）仍會產生垂直捲動。
+  - **`70%`**：`<main>` 總高 `1035.02px`（`#paths` 卡片底部 `1011.22px`），為達成四個區塊**零垂直捲動同框**的最大整檔縮放比例（理論上限 `73.04%`）；桌機版面無元素裁切，僅 `Evidence`–`Claims` 間斜線 `SUPPORTS` 標籤中點有輕微文字重疊，且 70% 下 SVG 邊標籤偏小（`~8.4px`）。建議錄影時採用 `70%` 單鏡同框或 `100%`/`80%` 分段呈現圖譜與表格以兼顧字體清晰度。
+
+### 7.4 公開儲存庫發布就緒檢查（Repository Publication Readiness）
+- **公開可見性**：`https://github.com/TheTimelessPuppeteer/DecisionTrace` 為 **Public**（HTTP `200`，免登入可完整檢視）。
+- **缺失強制條件**：GitHub 儲存庫 About 區塊**尚未加上 `relate` topic**（目前 Topics 數量為 `0`），且尚缺 1–2 分鐘 Demo 影片與 Devpost 正式提交；本輪嚴格遵守限制，未自行變更任何儲存庫設定、未建立 Release/Tag 或自行合併 PR。

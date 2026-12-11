@@ -488,14 +488,27 @@ class ImportEdgeCasesAcceptanceTest(unittest.TestCase):
             rendered = run_ui_js_render(ui.PAGE, w_rep)
             self.assertIn('證據-1', rendered['svgHtml'])
 
-            # C1 control (\x85) and BiDi override (\u202e) should be rejected
-            for bad_name, bad_val in [('c1_ctrl', 'E\x851'), ('bidi', 'E\u202e1')]:
-                bad_doc = minimal_doc(
-                    evidence=[{'id': bad_val, 'title': 'Unsafe Unicode', 'status': 'valid'}],
-                    relationships=[],
-                )
-                bad_proc = run_cli(t / f'{bad_name}.rl', 'import-json', str(write_json(t, f'{bad_name}.json', bad_doc)))
-                self.assertNotEqual(bad_proc.returncode, 0, f'{bad_name} control/BiDi character should be rejected')
+            # C1 control (\x85, Unicode Cc) must be rejected without creating a store
+            bad_doc = minimal_doc(
+                evidence=[{'id': 'E\x851', 'title': 'Unsafe Unicode Cc', 'status': 'valid'}],
+                relationships=[],
+            )
+            bad_db = t / 'c1_ctrl.rl'
+            bad_proc = run_cli(bad_db, 'import-json', str(write_json(t, 'c1_ctrl.json', bad_doc)))
+            self.assertNotEqual(bad_proc.returncode, 0, 'c1_ctrl control character (Cc) must be rejected')
+            self.assertFalse(bad_db.exists(), 'Rejected C1 control import must not create a store')
+
+    @unittest.expectedFailure
+    def test_edge03_bidi_override_known_limitation(self):
+        """Owner-accepted known limitation: Unicode Cf BiDi override (U+202E) is not rejected by Cc-only filter."""
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            bad_doc = minimal_doc(
+                evidence=[{'id': 'E\u202e1', 'title': 'Unsafe BiDi Unicode', 'status': 'valid'}],
+                relationships=[],
+            )
+            bad_proc = run_cli(t / 'bidi.rl', 'import-json', str(write_json(t, 'bidi.json', bad_doc)))
+            self.assertNotEqual(bad_proc.returncode, 0, 'BiDi override (U+202E, category Cf) should be rejected')
 
     def test_edge04_filesystem_errors_handled_cleanly(self):
         with tempfile.TemporaryDirectory() as tmp:

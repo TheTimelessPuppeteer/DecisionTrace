@@ -1,6 +1,6 @@
-# 自訂 JSON 匯入初步實測紀錄（基準 `dda0744` — 非最終驗收結論）
+# 自訂 JSON 匯入初步實測紀錄（基準 `dda0744` — 歷史紀錄）
 
-> **重要聲明**：本紀錄係針對 PR #3 初步提交 `dda0744a6dc467e79d2fa3677fb42ff17dd1cb80`（於隔離暫存副本 `<isolated-temp-dir>`）所執行之**初步實測**。Claude Code 目前正在修正邊界問題，**本結果僅供追蹤參考，非最終版本驗收結論**；最終 `G-005` 驗收將於 Claude 完成修正後重新執行。
+> **重要聲明**：本紀錄係針對 PR #3 初步提交 `dda0744a6dc467e79d2fa3677fb42ff17dd1cb80`（於隔離暫存副本 `<isolated-temp-dir>`）所執行之**歷史初步實測**。後續修正版本（`fbb569e`）與最終整合驗收（`e045917` + `gemini/import-qa`）之完整測試結果與合併結論，請參閱最終驗收報告：[`IMPORT_ACCEPTANCE_REPORT.md`](../../IMPORT_ACCEPTANCE_REPORT.md)。
 
 ---
 
