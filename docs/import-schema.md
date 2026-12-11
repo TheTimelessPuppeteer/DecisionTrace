@@ -38,6 +38,7 @@
   - `title`: at most 500 characters.
   - No control characters: C0 (U+0000–U+001F), DEL, or C1 (U+0080–U+009F).
   - No unpaired surrogates, such as a lone `\ud800` escape. These aren't valid Unicode, so they can't be stored or displayed faithfully. Properly paired escapes, such as `\ud83d\ude00` for 😀, are fine.
+  - **Known limitation (Unicode BiDi / `Cf` format characters):** validation rejects `Cc` control characters and `Cs` surrogates, but does **not** reject Unicode `Cf` format characters such as bidirectional overrides (`U+202E`). HTML escaping in `ui.py` prevents HTML/script injection, **not** Unicode visual spoofing (BiDi text reordering) risks. Accepted as a non-blocking known limitation for local developer JSON imports.
 - **IDs are unique across all three collections.** For example, a claim can't reuse an evidence ID.
 - **`.` and `..` are reserved and can't be used as IDs.** Browsers treat these URL path segments as "this directory" and "parent directory" and rewrite them, even when percent-encoded as `%2E`, before a request is sent. The UI's Withdraw and Restore buttons could therefore never reach such an evidence item.
 - Other IDs work in the UI and are stored verbatim. These were verified in real Chrome:

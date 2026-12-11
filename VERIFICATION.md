@@ -431,8 +431,15 @@ The README now runs the interactive demo against `demo/decisions.rl`, a copy of 
 9. **UI node IDs must be unique across kinds.** The UI keys graph nodes by `id`, so an Evidence and a Claim sharing an ID would overlap in the drawing. The synthetic data has no such collision. Not fixed (out of C-002 scope). Since F-001, imported graphs are guaranteed unique IDs by validation.
 10. **Independent suite provenance.** Antigravity's G-003 test suite was run from an uncommitted working copy (hashes above), not from `gemini/review`. It should be committed by Antigravity for reproducibility.
 11. **Pending (owner/other agents):**
-   - Antigravity and ChatGPT independent review of C-002, and committing the G-003 suite to `gemini/review`
+   - Antigravity and ChatGPT independent review of C-002, and committing the G-003 suite to `gemini/review` (completed in PR #2 `35eda86`)
    - demo video
-   - public repo `relate` topic
+   - public repo `relate` topic (not yet set on GitHub About sidebar as of G-006 check)
    - Devpost submission
-   - owner approval to merge
+   - owner approval to merge `gemini/import-qa`
+12. **Unicode BiDi (`Cf`) known limitation (owner-accepted):** `graph_import.py` rejects `Cc` control characters and `Cs` surrogates, but does **not** reject Unicode `Cf` format characters such as `U+202E`. HTML escaping in `ui.py` prevents HTML/script injection, **not** Unicode visual spoofing (BiDi reordering) risks. Tracked as `@unittest.expectedFailure` in `tests/independent/test_import_acceptance.py` (`test_edge03_bidi_override_known_limitation`).
+
+## G-006 Final Integration Verification (Antigravity, `gemini/import-qa` merged with `origin/main` `e045917`)
+- **Historical vs integrated scope:** Sections above record historical per-branch runs (`C-001`, `C-002`, `F-001`). On the integrated `gemini/import-qa` candidate (with `origin/main` `e045917` merged cleanly and `EDGE-03` BiDi split into a dedicated `@unittest.expectedFailure`), all suites ran against real `relate-db==1.6.0` (macOS arm64, Python `3.14.0`, Node.js `v22.23.1`):
+  - Standard documented command `.venv/bin/python -B -m unittest -v`: `Ran 57 tests in 3.454s` — **`OK`** (`17` `test_app` + `40` `test_import`).
+  - Full integrated suite (`test_app` + `test_import` + `tests/independent/`): **`Ran 100 tests in 10.398s` — `OK (expected failures=1)`**: `99` ordinary passes (`57` engineering + `21` baseline/UI + `16` `IQ-01`–`IQ-16` + `5` ordinary `EDGE` tests), `1` owner-accepted expected failure (`test_edge03_bidi_override_known_limitation`), `0` unexpected failures, `0` errors, `0` skips, `0` unexpected successes.
+  - See [`IMPORT_ACCEPTANCE_REPORT.md`](IMPORT_ACCEPTANCE_REPORT.md) for full details.
