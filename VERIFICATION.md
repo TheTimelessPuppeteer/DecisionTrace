@@ -1,11 +1,191 @@
-# Verification log — tasks C-001 and C-002 (Claude Code)
+# Verification log — tasks C-001, C-002 and F-001 rounds 1–3 (Claude Code)
 
-**Current status (C-002):**
-- Claude suite: 17/17 pass.
-- Antigravity's independent suite: 21/21 pass, unmodified.
-- Both run against real `relate-db==1.6.0`.
+**Current status (F-001 round 3, branch `claude/import`, PR #3, based on v0.1.0 `35eda86`):**
+- **78/78 tests pass**, all against real `relate-db==1.6.0`:
+  - 17 `test_app.py` tests
+  - 21 Antigravity tests, unmodified
+  - 40 import tests
 
-See the [C-002](#c-002--ui-defects-from-antigravity-g-003-acceptance) section.
+See the [F-001 round 3](#f-001-round-3--edge-05-ordinary-exception-after-publish) section, then round 2 and F-001. The C-001 and C-002 history follows below them.
+
+## F-001 round 3 — EDGE-05 (ordinary exception after publish)
+Run on 2026-12-12 (Asia/Taipei) on macOS arm64 with Python 3.14.0, relate-db 1.6.0 and Node v22.23.1, against PR #3 head `11c1b13`. Antigravity's acceptance suite was taken from `origin/gemini/import-qa` `e731367`.
+
+**Reproduced.** `app.report` was patched to raise `RuntimeError('simulated post-publish read error')`, and `app.main()` ran `import-json`, as in Antigravity's EDGE-05. On `11c1b13` the `Imported 13 nodes and 12 relationships …` line was printed, then the `RuntimeError` escaped as a raw traceback with exit status 1. The store existed. The post-publish handler only caught `relate.Error` and `OSError`.
+
+**Fix (`app.py`, one `except` clause).** The post-publish report block now catches `Exception`, so `BaseException`, `KeyboardInterrupt` and `SystemExit` still propagate. The message now names the exception type: `The import succeeded and PATH was created, but the follow-up report failed: RuntimeError: …`, followed by `Do not re-import; …`. It still goes to stderr, with exit status **3**. Nothing else changed: no schema, validation or publish change.
+
+**Regression tests (`test_import.py`, `CliReportAfterImportTest`):**
+
+| Test | Covers |
+|---|---|
+| `test_report_failure_after_publish_says_store_exists` | Now runs as subtests for both `relate.OperationalError` and `RuntimeError`. For each, it checks exit 3, the `Imported …` and `import succeeded … was created … RuntimeError: …` messages, the absence of "nothing was written" and "Traceback", and empty stdout. It then confirms the store is **intact**: a fresh process's `report` matches every evidence, claim, decision and edge in `examples/custom.json` exactly. |
+| `test_interrupt_during_report_is_not_swallowed` (new) | A `KeyboardInterrupt` raised from the report propagates; it is not converted to exit 3. |
+
+On an unmodified `11c1b13` export these give `FAILED (failures=1, errors=1)`. The `RuntimeError` subtest errors because the exception escapes. The `OperationalError` subtest fails only on the new type-name wording.
+
+**Results:**
+```
+$ .venv/bin/python -B -m unittest -v                     # test_app (17) + test_import (40)
+Ran 57 tests in 3.453s
+OK
+$ .venv/bin/python -B -m unittest discover -s tests/independent -v
+Ran 21 tests in 3.506s
+OK
+```
+78/78 pass, with 0 failures, 0 errors and 0 skipped. `data/decisions.rl` SHA-256 was `6ba70566…6355` before and after.
+
+**Antigravity G-005 acceptance suite** (`e731367` `tests/independent/test_import_acceptance.py`) was run unmodified from a scratch export, with `DECISIONTRACE_TARGET_DIR` set to this worktree.
+
+| Target | Result |
+|---|---|
+| `11c1b13` (before) | 21 run, `failures=1, errors=1`. EDGE-05 ERROR: the `RuntimeError` escaped. EDGE-03 FAIL. |
+| this commit | 21 run, `failures=2`. EDGE-05 now FAILs on its own last assertion (details below). EDGE-03 FAIL is unchanged. The other 19 pass. |
+
+These two remaining failures are **not fixed here, by design**:
+- **EDGE-05:** the test asserts `'published' in str(ctx.exception)`. With exit status 3, `str(SystemExit(3))` is `'3'`. Putting the message in `SystemExit` (`sys.exit(msg)`) would force exit status 1, which conflicts with the requirement to keep exit 3 and report on stderr. The CLI behaviour the test targets does now work: the store exists, there's no traceback, exit is 3, and stderr says the import succeeded. I suggest the test capture stderr and assert `code == 3`. I did not modify Antigravity's test.
+- **EDGE-03:** the test expects the bidirectional override U+202E (category `Cf`) to be rejected in IDs. The schema currently allows `Cf` characters (round 2 limitation), and this task forbids schema changes. This needs an owner/ChatGPT decision.
+
+## F-001 round 2 — PR #3 review fixes (ChatGPT F1-01…F1-03)
+Run on 2026-12-12 (Asia/Taipei) on macOS arm64 with Python 3.14.0, relate-db 1.6.0, Node v22.23.1 and headless Chrome 158.0.8127.109, against PR #3 head `dda0744`.
+
+### Defects reproduced before fixing
+Every defect below was reproduced on `dda0744` with real Relate. The browser findings came from real headless Chrome driven over the DevTools protocol, and the rendering findings from the page's real `render(data)` running in Node.
+
+| ID | Reproduction on `dda0744` | Result |
+|---|---|---|
+| F1-01 | Imported evidence `__proto__` (withdrawn), claim `constructor`, and decisions `toString`, `valueOf` and `hasOwnProperty`, then rendered the real report. | **Defect.** 4 of 5 nodes were drawn: `__proto__` was missing because `nodes['__proto__'] = …` sets the object's prototype instead of adding a key. Its edge was still drawn. `constructor`, `toString` and the others rendered correctly. |
+| F1-02 | Imported evidence `.`, `..` and `EV-OK`, then clicked Withdraw and Restore in Chrome. | **Defect.** Chrome sent `POST /api/withdraw/` for `.` and `POST /api/` for `..`, and the server returned 404 ("not found") both times. Chrome normalizes `%2E` and `%2e%2E` the same way (`new URL()` check), so percent-encoding is no workaround. `EV-OK` worked. |
+| F1-03 | `app.main()` with `report()` made to raise `relate.OperationalError` after a successful import (fault injected only into the report; real Relate otherwise). | **Defect.** The command printed a raw traceback and exited 1, with no message, although the store had been published and was complete. Re-running would get "already exists". |
+| FS | The input was a directory; the input had mode 000; a `--db` parent was a regular file; a `--db` parent had mode 555; `os.link` raised EPERM (injected). | **Defect (messages only).** Each case gave a raw Python traceback. Cleanup was **correct** every time: no destination and no staging directory. This corrects the F-001 limitation below, which said unsupported hard links "fail cleanly"; the cleanup was clean, but the message was a traceback. |
+| Unicode | The JSON escape `"E\ud800"` (a lone surrogate) in an ID. | **Defect (late detection).** Validation accepted it. Relate did not store it verbatim, and post-write verification refused the import with "verification failed: expected 1 nodes, store has 1 or their properties differ". Nothing was published, but the message was misleading. |
+| Unicode | U+0085 (a C1 control character) in an ID. | **Defect.** It was accepted and imported, although the schema says "no control characters". |
+| Unicode | A UTF-8 BOM; UTF-16; raw UTF-8-encoded surrogate bytes. | Already refused before writing. The BOM message was Python-specific ("decode using utf-8-sig"). |
+
+### Fixes
+| File | Change |
+|---|---|
+| `ui.py` | `render()` now keys `kind`, `status` and `nodes` with `Map` instead of plain objects. No other UI change: the C-002 Host/Origin checks, path decoding and layout are untouched. |
+| `graph_import.py` | `.` and `..` are rejected as IDs for every node kind, reported once with no follow-on "unknown node" errors. Unpaired surrogates (category `Cs`) and all `Cc` control characters, C0, DEL and C1, are rejected with clear messages. A BOM gets a clear message. An unreadable input, such as a directory or a permission error, gives "cannot read". Publishing behaviour is unchanged: validate, write to a temporary store, verify, `os.link`, clean up in `finally`. |
+| `app.py` | `import-json` catches `OSError` as well as `relate.Error` and reports "Import failed; nothing was written". After publishing it prints `Imported N nodes and M relationships into PATH` to stderr **before** running the report. If the report then fails, it says the store was created, says not to re-import, and exits **3** (`IMPORTED_REPORT_FAILED`). The other commands are unchanged. |
+| `docs/import-schema.md`, `README.md` | Documented the reserved IDs, the Unicode rules, the error and exit-code table, and that the size limits are **unbenchmarked**. |
+
+### Test results
+```
+$ .venv/bin/python -B -m unittest -v                     # test_app (17) + test_import (39)
+Ran 56 tests in 3.231s
+OK
+$ .venv/bin/python -B -m unittest discover -s tests/independent -v
+Ran 21 tests in 3.453s
+OK
+```
+**77/77 pass:** 0 failures, 0 errors, 0 skipped. `test_app.py` and `tests/independent/` were not modified. `data/decisions.rl` SHA-256 was `6ba70566…6355` before and after.
+
+**New regression tests in `test_import.py` (10):**
+
+| Test | Covers |
+|---|---|
+| `ImportedGraphUiTest.test_prototype_named_ids_render` | F1-01. All 5 nodes and 4 edges are drawn. The labels are present. The fills are correct, including withdrawn `__proto__` in red and direct/downstream decisions. There is a Restore button for `__proto__`, and the API restores it. |
+| `ImportedGraphUiTest.test_accepted_ids_survive_browser_url_normalization` | F1-02. Node's WHATWG URL parser, the same algorithm browsers use, shows that `.` and `..` lose the ID. Ten accepted tricky IDs (`...`, `.a`, `%2e`, `%2E%2E`, `?x#y`, `a\b`, ` . `, `/`, `__proto__`, `EV 1/α`) are sent along the exact path the button would request and reach `handle()` intact, for both withdraw and restore. |
+| `ValidationRulesTest.test_dot_ids_are_reserved` | F1-02. `.` and `..` are rejected in evidence, claims and decisions, with exactly one error each. |
+| `CliReportAfterImportTest.test_report_failure_after_publish_says_store_exists` | F1-03. Exit 3 with the "Imported …" and "import succeeded … was created" messages, and never "nothing was written". The store reopens in a fresh process with all 12 edges. |
+| `MalformedInputTest.test_malformed_unicode` | BOM, UTF-16, encoded surrogate bytes, an overlong sequence and a truncated sequence are refused before writing. Lone-surrogate escapes and U+0085 are refused at validation. A paired surrogate escape (😀) is stored verbatim. |
+| `FilesystemErrorTest` (5) | An input that is a directory, or has mode 000, is refused. A `--db` parent that is a file is untouched. A `--db` parent at 0555 leaves nothing behind. `os.link` failing with EPERM, EXDEV or ENOTSUP removes staging. The CLI shows these errors without a traceback. |
+
+`test_cli_import_json` gained one assertion, the `Imported 13 nodes and 12 relationships` line. No existing assertion was weakened.
+
+**Confirmed that the new tests catch the defects.** The new `test_import.py`, run against an unmodified `git archive dda0744` export, gives `FAILED (failures=10, errors=2)` across 7 test methods: F1-01, F1-02 reserved IDs, F1-03, Unicode, the `Imported` line, and both CLI/read-error filesystem tests. Three tests also pass on `dda0744`:
+- `test_destination_parent_is_a_file`
+- `test_destination_directory_not_writable`
+- `test_publish_failure_removes_staging`
+
+This confirms that cleanup and destination protection were already intact and are preserved. `test_accepted_ids_survive_browser_url_normalization` also passes on `dda0744`, because those IDs were already accepted and handled. It guards the accepted set going forward.
+
+### Real-browser verification after the fix
+Run in headless Chrome 158 over the DevTools protocol, with the scratch driver `cdp_ids.mjs`. For each ID it clicks the row's real button, then reads that row's status and the error line.
+- **Imported store with tricky IDs.** Evidence IDs `__proto__`, `constructor`, `...`, `%2e`, `?x#y`, `a\b`, ` . ` and `/`; claim `toString`; decisions `valueOf` and `hasOwnProperty`. Withdraw and then Restore passed for all 8 evidence items, every POST returned 200, and the graph drew 11 of 11 nodes. Server log excerpt: `POST /api/withdraw/%252e 200`, `POST /api/withdraw/%3Fx%23y 200`, `POST /api/withdraw/%20.%20 200`.
+- **Copy of the demo store** (`data/decisions.rl` copied to scratch). Withdraw and then Restore passed for E1, E2 and E3, with 9 nodes drawn.
+- **`.` and `..`.** `import-json` now refuses them with exit 1 and `evidence[0].id '.' is reserved: browsers rewrite "." and ".." in URLs, so the UI could not address it`, and creates no file.
+
+### Remaining limitations (round 2)
+- `.` and `..` are rejected rather than supported. Supporting them would mean moving the ID out of the URL path, which changes the API that Antigravity's suite tests.
+- **Unicode normalization.** Visually identical IDs that differ in normalization, such as NFC `é` and NFD `e`+U+0301, count as different IDs. Bidirectional and other invisible format characters (category `Cf`) are allowed.
+- **Size limits.** The limits (10 MB, 10,000 nodes, 50,000 relationships) remain **unbenchmarked** defaults.
+- **Leftover directories.** After a filesystem failure, parent directories that `import-json` created for `--db` can remain, empty.
+- **Simulated failures.** The `EPERM`, `EXDEV` and `ENOTSUP` link failures and the report failure are injected in tests. Every other filesystem case uses the real filesystem. A real filesystem without hard links was not available.
+- **Root.** The permission tests skip when run as root; they were not skipped in this run.
+- The F-001 limitations below still apply, apart from the corrected hard-link wording.
+
+## F-001 — custom decision graph import (v0.2.0 work)
+Run on 2026-12-11 (Asia/Taipei) on macOS arm64 with Python 3.14.0, relate-db 1.6.0 and Node v22.23.1.
+
+### What was added
+| File | Purpose |
+|---|---|
+| `graph_import.py` | New. It loads and validates a `decisiontrace.graph` v1 JSON document, writes it in one transaction to a temporary store, verifies that store, and publishes it with an atomic hard link. |
+| `app.py` | New `import-json JSON_FILE` subcommand, which uses `--db` as the destination. The seed graph, the other commands and the report logic are unchanged. |
+| `docs/import-schema.md` | Schema and rules. |
+| `examples/custom.json` | Synthetic example: 4 evidence, 3 claims, 6 decisions, 12 relationships. |
+| `test_import.py` | 29 tests. |
+| `README.md` | New import section, limitations and AI disclosure. |
+
+**Not changed:**
+- `ui.py`, so every C-002 protection is intact
+- `data/decisions.rl`, which keeps SHA-256 `6ba70566…6355` before and after all runs
+- `test_app.py`, `tests/independent/` and `requirements.txt`
+
+### Relate behaviour verified for the importer (probe, real relate-db 1.6.0)
+- `UNWIND $rows AS r CREATE (:Label {id: r.id, ...})` works with a list-of-maps parameter.
+- `autocommit = False` with `commit()` and `rollback()` behaves as expected: a rolled-back store has 0 nodes.
+- Unicode and Cypher-injection strings are stored verbatim.
+- `UNWIND … MATCH … CREATE` **silently skips** rows whose endpoint doesn't exist. This is why the importer validates every reference first and verifies the edge set afterwards.
+- A closed `.rl` file can be published with `os.link`, which raises `FileExistsError` if the target exists.
+
+### Test results
+```
+$ .venv/bin/python -m unittest -v                     # test_app (17) + test_import (29)
+Ran 46 tests in 2.732s
+OK
+$ .venv/bin/python -B -m unittest discover -s tests/independent -v
+Ran 21 tests in 3.382s
+OK
+```
+0 failures, 0 errors, 0 skipped. Node is present, so the JS render tests ran.
+
+| `test_import.py` class | Covers |
+|---|---|
+| `SuccessfulImportTest` (4) | Example round trip: every node and edge equals the JSON when reopened in a new process. Impact after withdrawing `EV-LOAD`. The CLI `import-json` command. The conservative flag with two supporting evidence. Unicode. Empty collections. |
+| `MalformedInputTest` (6) | Truncated JSON (line/column reported). Duplicate keys. `NaN`. A non-object document. Non-UTF-8 input. A missing file. An oversized file. Bad schema or version (`true`, `"1"`, `2`). Unknown fields. Missing collections. An empty graph. Missing, mistyped, blank or control-character fields, all reported in one pass. |
+| `ValidationRulesTest` (5) | Duplicate IDs within and across kinds. Invalid statuses (`Withdrawn`, `null`, `true`, a list). Invalid relationship types (including a list), wrong directions, self-dependency, missing or extra fields, duplicate relationships, and dangling `from`/`to`. |
+| `InjectionResistanceTest` (3) | Cypher payloads in IDs and titles are stored verbatim. Relationship-type, label and field injection is rejected. A spy on `relate.connect` shows every executed statement is one of the fixed strings. |
+| `DestinationProtectionTest` (4) | An existing store is refused and its bytes are unchanged. A dangling symlink is refused. A destination created during the import is not replaced (atomic link). `import-json` without `--db` cannot replace `data/decisions.rl`. |
+| `FailureCleanupTest` (4) | Validation failure creates nothing, not even the parent directory. A real Relate `ProgrammingError` mid-write leaves no store and no staging files. A statement that silently creates nothing is caught by verification ("expected 12 relationships, store has 7"), with no store left behind. The CLI error message is checked. |
+| `ImportedGraphUiTest` (3) | The API withdraws an ID containing a space, `/` and `α` via percent-encoding. On a live server, a spoofed Host gets 403, Host+Origin rebinding gets 403, and `Origin: null` gets 403, with no write. A same-origin POST succeeds. The real `render(data)` draws 13 nodes and 12 edges with a finite `viewBox`. |
+
+**Mutation checks.** Each safeguard was disabled on a scratch copy, and the tests caught every change:
+
+| Change to `graph_import.py` | Result |
+|---|---|
+| `os.link` replaced by `os.replace` | 1 failure (race test) |
+| staging cleanup removed | 4 failures |
+| post-write verification removed | 2 failures |
+| duplicate-relationship check removed | 1 failure |
+
+### Manual checks
+```
+$ python app.py --db demo/custom.rl import-json examples/custom.json   -> 13 nodes, 12 edges, all decisions 'none'
+$ python app.py --db demo/custom.rl withdraw EV-LOAD                   -> DEC-INFRA direct; DEC-BETA, DEC-MKT, DEC-GA downstream; DEC-FLOW, DEC-PAY none
+$ python app.py --db demo/custom.rl import-json examples/custom.json   -> "demo/custom.rl already exists; refusing to overwrite it." exit=1
+```
+**Real browser.** Headless Chrome, driven over the DevTools protocol, loaded `http://localhost:8769/` with `ui.py --db demo/custom.rl` and clicked Withdraw, then Restore, for `EV-LOAD`. Both POSTs returned 200 and the evidence status updated each time. A screenshot confirmed the imported graph, the flags and the impact table.
+
+### F-001 limitations
+- **No editing.** Import creates a new store only. There is no merge into an existing store, no re-import or update, and no editing.
+- **Not stored:** `description` and any per-relationship metadata.
+- **Crowded layout.** The UI uses a fixed three-column alphabetical layout. On larger imported graphs edges cross and `DEPENDS_ON` labels overlap. The UI works, but a redesign was out of scope.
+- **Filesystem requirement.** Publishing needs a filesystem that supports hard links; the staging directory sits next to the destination. Where links are unsupported, the import leaves no destination and no staging files. *(Corrected in round 2: before round 2 the CLI showed a raw traceback in this case. It now prints "Import failed; nothing was written".)*
+- **Limits not tuned.** The size limits (10 MB, 10,000 nodes, 50,000 relationships) are conservative defaults and were not benchmarked.
+- **Self-loops.** `DEPENDS_ON` self-loops are rejected on import, even though the traversal itself handles them.
 
 Run on 2026-12-11 (Asia/Taipei) on branch `claude/core`. Round 1 is the initial C-001 work; round 2 addresses the Antigravity review findings, against the **real** `relate-db` package. No mock or substitute database was used anywhere.
 
@@ -240,7 +420,7 @@ The README now runs the interactive demo against `demo/decisions.rl`, a copy of 
 | `VERIFICATION.md` | new: this log |
 
 ## Unresolved issues and limitations
-1. **No graph editing.** Only the built-in seed graph can be used. The CLI and UI can withdraw or restore evidence but cannot add or edit evidence, claims or decisions.
+1. **No graph editing.** The CLI and UI can withdraw or restore evidence but cannot add or edit evidence, claims or decisions. Since F-001, a whole graph can be imported into a new store.
 2. **No history.** Status changes overwrite the current state. There is no immutable audit trail of who withdrew what, or when.
 3. **8-hop bound.** Deeper dependents are not flagged. Since round 2 this is disclosed in the UI and README, and the first unflagged layer is reported in `beyond_hop_limit`.
 4. **Conservative flagging.** Alternative supporting evidence doesn't clear a flag (intended, per README).
@@ -248,7 +428,7 @@ The README now runs the interactive demo against `demo/decisions.rl`, a copy of 
 6. **UI security is scoped to local use.** The server binds to 127.0.0.1 only. Host is validated on every request and Origin on browser POSTs. There is no authentication, CSRF token or TLS, and it isn't intended for network exposure. IPv6 `[::1]` is not served or accepted.
 7. **Docs inconsistency.** The Relate Python reference mentions both 1.1.0 and 1.6.0. Only 1.6.0 was tested.
 8. **Writes change store bytes.** `withdraw` and `restore` change the bytes of whatever store they open, even after `restore`, because the WAL grows. The README demo now uses the `demo/` copy. Running without `--db` still targets `data/decisions.rl`; reset it with `git checkout data/decisions.rl`.
-9. **UI node IDs must be unique across kinds.** The UI keys graph nodes by `id`, so an Evidence and a Claim sharing an ID would overlap in the drawing. The synthetic data has no such collision. Not fixed (out of C-002 scope).
+9. **UI node IDs must be unique across kinds.** The UI keys graph nodes by `id`, so an Evidence and a Claim sharing an ID would overlap in the drawing. The synthetic data has no such collision. Not fixed (out of C-002 scope). Since F-001, imported graphs are guaranteed unique IDs by validation.
 10. **Independent suite provenance.** Antigravity's G-003 test suite was run from an uncommitted working copy (hashes above), not from `gemini/review`. It should be committed by Antigravity for reproducibility.
 11. **Pending (owner/other agents):**
    - Antigravity and ChatGPT independent review of C-002, and committing the G-003 suite to `gemini/review`

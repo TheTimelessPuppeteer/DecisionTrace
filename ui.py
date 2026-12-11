@@ -97,27 +97,26 @@ async function call(method, url) {
 }
 
 function render(data) {
-  const kind = {};
-  for (const d of data.decisions) kind[d.id] = d.impact;
+  // Maps, not plain objects: imported IDs such as "__proto__" or "constructor" must stay ordinary keys.
+  const kind = new Map(data.decisions.map(d => [d.id, d.impact]));
   document.getElementById('hops').textContent = `Direct = the decision itself relies on a claim whose evidence was withdrawn. ` +
     `Downstream = it depends (via DEPENDS_ON) on a directly affected decision, followed up to ${data.max_hops} hops; decisions further away are NOT flagged.`;
   document.getElementById('beyond').textContent = data.beyond_hop_limit.length
     ? `Warning: traversal stopped at ${data.max_hops} hops. Not flagged but reachable just beyond the limit: ${data.beyond_hop_limit.join(', ')}.` : '';
-  const status = {};
-  for (const e of data.evidence) status[e.id] = e.status;
-  const nodes = {};
-  const add = (kind, list) => list.forEach((n, i) => nodes[n.id] = {...n, kind, x: COLS[kind], y: 50 + i * 90});
+  const status = new Map(data.evidence.map(e => [e.id, e.status]));
+  const nodes = new Map();
+  const add = (kind, list) => list.forEach((n, i) => nodes.set(n.id, {...n, kind, x: COLS[kind], y: 50 + i * 90}));
   add('Evidence', data.evidence); add('Claim', data.claims); add('Decision', data.decisions);
-  const list = Object.values(nodes);
+  const list = [...nodes.values()];
   const h = list.length ? Math.max(...list.map(n => n.y)) + 60 : 120;
   const svg = document.getElementById('graph');
   svg.setAttribute('viewBox', `0 0 960 ${h}`);
-  const fill = n => n.kind === 'Evidence' ? css(status[n.id] === 'withdrawn' ? '--bad' : '--ok')
+  const fill = n => n.kind === 'Evidence' ? css(status.get(n.id) === 'withdrawn' ? '--bad' : '--ok')
     : n.kind === 'Claim' ? css('--claim')
-    : kind[n.id] === 'direct' ? css('--bad') : kind[n.id] === 'downstream' ? css('--warn') : css('--muted');
+    : kind.get(n.id) === 'direct' ? css('--bad') : kind.get(n.id) === 'downstream' ? css('--warn') : css('--muted');
   let out = `<defs><marker id="arr" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="${css('--muted')}"/></marker></defs>`;
   for (const e of data.edges) {
-    const a = nodes[e.source], b = nodes[e.target];
+    const a = nodes.get(e.source), b = nodes.get(e.target);
     if (!a || !b) continue;
     let d, lx, ly;
     if (a.x === b.x) {
