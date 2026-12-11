@@ -91,14 +91,24 @@ def main():
     for name in ('withdraw', 'restore'):
         p = commands.add_parser(name)
         p.add_argument('evidence_id')
+    p = commands.add_parser('import-json', help='validate a decisiontrace.graph v1 JSON file and publish it as a new store at --db')
+    p.add_argument('json_file', type=Path)
     args = parser.parse_args()
     import relate
-    if args.command == 'init':
+    if args.command == 'import-json':
+        from graph_import import GraphImportError, import_graph
+        try:
+            import_graph(args.json_file, args.db)
+        except GraphImportError as exc:
+            sys.exit(f'Import refused; nothing was written to {args.db}:\n{exc}')
+        except relate.Error as exc:
+            sys.exit(f'Import failed; nothing was written to {args.db}: {exc}')
+    elif args.command == 'init':
         args.db.parent.mkdir(parents=True, exist_ok=True)
     elif not args.db.exists():
         sys.exit(f'No store at {args.db}; run `python app.py init` first.')
-    # Only init and withdraw/restore open the store for writing; report never seeds or writes.
-    with relate.connect(str(args.db), read_only=args.command == 'report') as conn:
+    # Only init and withdraw/restore write here (import-json published above); report never seeds or writes.
+    with relate.connect(str(args.db), read_only=args.command in ('report', 'import-json')) as conn:
         if args.command == 'init':
             seed(conn)
         elif args.command in ('withdraw', 'restore'):

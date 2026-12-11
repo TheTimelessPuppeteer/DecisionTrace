@@ -43,11 +43,24 @@ The UI (`ui.py`, stdlib only, bound to 127.0.0.1) draws the Evidence â†’ Claim â
 
 **Eight-hop limit.** Downstream traversal follows at most 8 `DEPENDS_ON` hops (`MAX_HOPS` in `app.py`). Decisions further away are **not flagged**. When this truncation happens, the report lists the first unflagged layer in `beyond_hop_limit`, and the UI shows a warning.
 
+## Import your own decision graph
+Describe your graph in JSON using the versioned format `decisiontrace.graph` v1. It is fully specified in [`docs/import-schema.md`](docs/import-schema.md), and a synthetic example is in [`examples/custom.json`](examples/custom.json). Then import it into a **new** store:
+
+```sh
+python app.py --db demo/custom.rl import-json examples/custom.json
+python app.py --db demo/custom.rl withdraw EV-LOAD     # flags DEC-INFRA (direct) and DEC-BETA, DEC-MKT, DEC-GA (downstream)
+python ui.py --db demo/custom.rl
+```
+
+- **Validation:** the whole file is checked before anything is written. That covers required fields, types, IDs unique across all node kinds, evidence status, relationship types and directions, duplicate relationships and dangling references. All problems are reported at once.
+- **Write and publish:** the graph is written to a temporary store, verified, and only then published. An import never overwrites an existing path, including the committed `data/decisions.rl`, and a failed import leaves nothing behind.
+- **Injection safety:** statements are fixed strings, labels and relationship types come from a whitelist, and every value is a Cypher parameter.
+
 ## Where the data lives
 `data/decisions.rl` is a committed synthetic demo store in its clean seeded state (all evidence valid). Relate keeps the WAL inside the single `.rl` file; no companion files were created. Tests use temporary stores and never touch it. Never commit real personal records or credentials. Use `--db /path/to/other.rl` before the subcommand to select a separate database. `init` is non-destructive and seeds an empty graph only. Only `init` creates or seeds a store. `report` opens the store read-only and never writes. `report`, `withdraw`, `restore` and `ui.py` refuse to run on a missing store instead of creating one.
 
 ## Status / limitations
-Real Relate integration verified on macOS arm64, Python 3.14.0, relate-db 1.6.0 (17 tests: persistence, multi-process CLI, read-only report, 8-hop boundary and truncation warning, cycles, diamonds, duplicates, direct/downstream, UI API, UI rendering edge cases, Host/Origin validation, percent-encoded IDs). Antigravity's independent suite also passes 21/21 against this code (see `VERIFICATION.md`); other platforms not yet tested. Only the built-in seed graph can be used; there is no command to add or edit evidence, claims or decisions. No agent integration. The eight-hop bound is intentional for the demo, not suitable as an unlimited guarantee (see above). Status changes overwrite current state rather than maintaining an immutable history. Product usefulness and novelty are hypotheses. This is not yet a submission-ready project.
+Real Relate integration verified on macOS arm64, Python 3.14.0, relate-db 1.6.0 (17 tests: persistence, multi-process CLI, read-only report, 8-hop boundary and truncation warning, cycles, diamonds, duplicates, direct/downstream, UI API, UI rendering edge cases, Host/Origin validation, percent-encoded IDs). Antigravity's independent suite also passes 21/21 against this code (see `VERIFICATION.md`); other platforms not yet tested. You can import your own graph into a new store (`import-json`, v0.2.0 work in progress on `claude/import`), but there is no command to edit an existing graph beyond withdrawing or restoring evidence. No agent integration. The eight-hop bound is intentional for the demo, not suitable as an unlimited guarantee (see above). Status changes overwrite current state rather than maintaining an immutable history. Product usefulness and novelty are hypotheses. This is not yet a submission-ready project.
 
 ## References
 - https://relatedb.ai/docs/get-started/python/
@@ -63,6 +76,7 @@ The human project owner sets direction and approves merges and submission. AI to
   - made `report` read-only and added direct/downstream classification and hop-limit disclosure
   - wrote `ui.py` and fixed the UI defects UI-01 to UI-04
   - wrote `AGENTS.md` and `VERIFICATION.md`, and updated this README
+  - F-001, branch `claude/import`: custom graph import (`graph_import.py`, `import-json`, `docs/import-schema.md`, `examples/custom.json`, `test_import.py`)
 - **Antigravity (Gemini)**, branch `gemini/review`:
   - independent technical review (`REVIEW.md`, G-001) and independent test report (`INDEPENDENT_TESTS.md`, G-002)
   - G-003 regression acceptance of commit `8ad4560`, which found UI-01 to UI-04

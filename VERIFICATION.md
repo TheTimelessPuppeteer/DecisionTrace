@@ -1,11 +1,83 @@
-# Verification log — tasks C-001 and C-002 (Claude Code)
+# Verification log — tasks C-001, C-002 and F-001 (Claude Code)
 
-**Current status (C-002):**
-- Claude suite: 17/17 pass.
-- Antigravity's independent suite: 21/21 pass, unmodified.
-- Both run against real `relate-db==1.6.0`.
+**Current status (F-001, branch `claude/import`, based on v0.1.0 `35eda86`):**
+- **67/67 tests pass**, all against real `relate-db==1.6.0`:
+  - the existing 17 Claude tests
+  - the existing 21 Antigravity tests, unmodified
+  - 29 new import tests
 
-See the [C-002](#c-002--ui-defects-from-antigravity-g-003-acceptance) section.
+See the [F-001](#f-001--custom-decision-graph-import-v020-work) section. The C-001 and C-002 history follows below it.
+
+## F-001 — custom decision graph import (v0.2.0 work)
+Run on 2026-12-11 (Asia/Taipei) on macOS arm64 with Python 3.14.0, relate-db 1.6.0 and Node v22.23.1.
+
+### What was added
+| File | Purpose |
+|---|---|
+| `graph_import.py` | New. It loads and validates a `decisiontrace.graph` v1 JSON document, writes it in one transaction to a temporary store, verifies that store, and publishes it with an atomic hard link. |
+| `app.py` | New `import-json JSON_FILE` subcommand, which uses `--db` as the destination. The seed graph, the other commands and the report logic are unchanged. |
+| `docs/import-schema.md` | Schema and rules. |
+| `examples/custom.json` | Synthetic example: 4 evidence, 3 claims, 6 decisions, 12 relationships. |
+| `test_import.py` | 29 tests. |
+| `README.md` | New import section, limitations and AI disclosure. |
+
+**Not changed:**
+- `ui.py`, so every C-002 protection is intact
+- `data/decisions.rl`, which keeps SHA-256 `6ba70566…6355` before and after all runs
+- `test_app.py`, `tests/independent/` and `requirements.txt`
+
+### Relate behaviour verified for the importer (probe, real relate-db 1.6.0)
+- `UNWIND $rows AS r CREATE (:Label {id: r.id, ...})` works with a list-of-maps parameter.
+- `autocommit = False` with `commit()` and `rollback()` behaves as expected: a rolled-back store has 0 nodes.
+- Unicode and Cypher-injection strings are stored verbatim.
+- `UNWIND … MATCH … CREATE` **silently skips** rows whose endpoint doesn't exist. This is why the importer validates every reference first and verifies the edge set afterwards.
+- A closed `.rl` file can be published with `os.link`, which raises `FileExistsError` if the target exists.
+
+### Test results
+```
+$ .venv/bin/python -m unittest -v                     # test_app (17) + test_import (29)
+Ran 46 tests in 2.732s
+OK
+$ .venv/bin/python -B -m unittest discover -s tests/independent -v
+Ran 21 tests in 3.382s
+OK
+```
+0 failures, 0 errors, 0 skipped. Node is present, so the JS render tests ran.
+
+| `test_import.py` class | Covers |
+|---|---|
+| `SuccessfulImportTest` (4) | Example round trip: every node and edge equals the JSON when reopened in a new process. Impact after withdrawing `EV-LOAD`. The CLI `import-json` command. The conservative flag with two supporting evidence. Unicode. Empty collections. |
+| `MalformedInputTest` (6) | Truncated JSON (line/column reported). Duplicate keys. `NaN`. A non-object document. Non-UTF-8 input. A missing file. An oversized file. Bad schema or version (`true`, `"1"`, `2`). Unknown fields. Missing collections. An empty graph. Missing, mistyped, blank or control-character fields, all reported in one pass. |
+| `ValidationRulesTest` (5) | Duplicate IDs within and across kinds. Invalid statuses (`Withdrawn`, `null`, `true`, a list). Invalid relationship types (including a list), wrong directions, self-dependency, missing or extra fields, duplicate relationships, and dangling `from`/`to`. |
+| `InjectionResistanceTest` (3) | Cypher payloads in IDs and titles are stored verbatim. Relationship-type, label and field injection is rejected. A spy on `relate.connect` shows every executed statement is one of the fixed strings. |
+| `DestinationProtectionTest` (4) | An existing store is refused and its bytes are unchanged. A dangling symlink is refused. A destination created during the import is not replaced (atomic link). `import-json` without `--db` cannot replace `data/decisions.rl`. |
+| `FailureCleanupTest` (4) | Validation failure creates nothing, not even the parent directory. A real Relate `ProgrammingError` mid-write leaves no store and no staging files. A statement that silently creates nothing is caught by verification ("expected 12 relationships, store has 7"), with no store left behind. The CLI error message is checked. |
+| `ImportedGraphUiTest` (3) | The API withdraws an ID containing a space, `/` and `α` via percent-encoding. On a live server, a spoofed Host gets 403, Host+Origin rebinding gets 403, and `Origin: null` gets 403, with no write. A same-origin POST succeeds. The real `render(data)` draws 13 nodes and 12 edges with a finite `viewBox`. |
+
+**Mutation checks.** Each safeguard was disabled on a scratch copy, and the tests caught every change:
+
+| Change to `graph_import.py` | Result |
+|---|---|
+| `os.link` replaced by `os.replace` | 1 failure (race test) |
+| staging cleanup removed | 4 failures |
+| post-write verification removed | 2 failures |
+| duplicate-relationship check removed | 1 failure |
+
+### Manual checks
+```
+$ python app.py --db demo/custom.rl import-json examples/custom.json   -> 13 nodes, 12 edges, all decisions 'none'
+$ python app.py --db demo/custom.rl withdraw EV-LOAD                   -> DEC-INFRA direct; DEC-BETA, DEC-MKT, DEC-GA downstream; DEC-FLOW, DEC-PAY none
+$ python app.py --db demo/custom.rl import-json examples/custom.json   -> "demo/custom.rl already exists; refusing to overwrite it." exit=1
+```
+**Real browser.** Headless Chrome, driven over the DevTools protocol, loaded `http://localhost:8769/` with `ui.py --db demo/custom.rl` and clicked Withdraw, then Restore, for `EV-LOAD`. Both POSTs returned 200 and the evidence status updated each time. A screenshot confirmed the imported graph, the flags and the impact table.
+
+### F-001 limitations
+- **No editing.** Import creates a new store only. There is no merge into an existing store, no re-import or update, and no editing.
+- **Not stored:** `description` and any per-relationship metadata.
+- **Crowded layout.** The UI uses a fixed three-column alphabetical layout. On larger imported graphs edges cross and `DEPENDS_ON` labels overlap. The UI works, but a redesign was out of scope.
+- **Filesystem requirement.** Publishing needs a filesystem that supports hard links; the staging directory sits next to the destination. Where links are unsupported, the import fails cleanly and leaves no destination.
+- **Limits not tuned.** The size limits (10 MB, 10,000 nodes, 50,000 relationships) are conservative defaults and were not benchmarked.
+- **Self-loops.** `DEPENDS_ON` self-loops are rejected on import, even though the traversal itself handles them.
 
 Run on 2026-12-11 (Asia/Taipei) on branch `claude/core`. Round 1 is the initial C-001 work; round 2 addresses the Antigravity review findings, against the **real** `relate-db` package. No mock or substitute database was used anywhere.
 
@@ -240,7 +312,7 @@ The README now runs the interactive demo against `demo/decisions.rl`, a copy of 
 | `VERIFICATION.md` | new: this log |
 
 ## Unresolved issues and limitations
-1. **No graph editing.** Only the built-in seed graph can be used. The CLI and UI can withdraw or restore evidence but cannot add or edit evidence, claims or decisions.
+1. **No graph editing.** The CLI and UI can withdraw or restore evidence but cannot add or edit evidence, claims or decisions. Since F-001, a whole graph can be imported into a new store.
 2. **No history.** Status changes overwrite the current state. There is no immutable audit trail of who withdrew what, or when.
 3. **8-hop bound.** Deeper dependents are not flagged. Since round 2 this is disclosed in the UI and README, and the first unflagged layer is reported in `beyond_hop_limit`.
 4. **Conservative flagging.** Alternative supporting evidence doesn't clear a flag (intended, per README).
@@ -248,7 +320,7 @@ The README now runs the interactive demo against `demo/decisions.rl`, a copy of 
 6. **UI security is scoped to local use.** The server binds to 127.0.0.1 only. Host is validated on every request and Origin on browser POSTs. There is no authentication, CSRF token or TLS, and it isn't intended for network exposure. IPv6 `[::1]` is not served or accepted.
 7. **Docs inconsistency.** The Relate Python reference mentions both 1.1.0 and 1.6.0. Only 1.6.0 was tested.
 8. **Writes change store bytes.** `withdraw` and `restore` change the bytes of whatever store they open, even after `restore`, because the WAL grows. The README demo now uses the `demo/` copy. Running without `--db` still targets `data/decisions.rl`; reset it with `git checkout data/decisions.rl`.
-9. **UI node IDs must be unique across kinds.** The UI keys graph nodes by `id`, so an Evidence and a Claim sharing an ID would overlap in the drawing. The synthetic data has no such collision. Not fixed (out of C-002 scope).
+9. **UI node IDs must be unique across kinds.** The UI keys graph nodes by `id`, so an Evidence and a Claim sharing an ID would overlap in the drawing. The synthetic data has no such collision. Not fixed (out of C-002 scope). Since F-001, imported graphs are guaranteed unique IDs by validation.
 10. **Independent suite provenance.** Antigravity's G-003 test suite was run from an uncommitted working copy (hashes above), not from `gemini/review`. It should be committed by Antigravity for reproducibility.
 11. **Pending (owner/other agents):**
    - Antigravity and ChatGPT independent review of C-002, and committing the G-003 suite to `gemini/review`
