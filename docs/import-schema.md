@@ -1,6 +1,6 @@
 # DecisionTrace graph import format — `decisiontrace.graph` version 1
 
-`python app.py --db NEW_STORE.rl import-json GRAPH.json` validates a JSON document and publishes it as a **new** Relate store. See `examples/custom.json` for a complete synthetic example.
+`python app.py --db NEW_STORE.rl import-json GRAPH.json` validates a JSON document and publishes it as a **new** Relate store. See `examples/custom.json` for a complete fictional example. `examples/north-star-team.json` is the North Star dataset: A demonstration dataset modeled on DecisionTrace's public GitHub development history, with simulated evidence-withdrawal scenarios.
 
 ## Document
 ```json

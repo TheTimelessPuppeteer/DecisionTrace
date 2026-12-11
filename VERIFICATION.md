@@ -1,12 +1,49 @@
-# Verification log — tasks C-001, C-002 and F-001 rounds 1–3 (Claude Code)
+# Verification log — DecisionTrace (Claude Code: C-001 to C-006; Antigravity: G-006 section)
 
-**Current status (F-001 round 3, branch `claude/import`, PR #3, based on v0.1.0 `35eda86`):**
-- **78/78 tests pass**, all against real `relate-db==1.6.0`:
-  - 17 `test_app.py` tests
-  - 21 Antigravity tests, unmodified
-  - 40 import tests
+**Current status (`main` at `e4235d4`, after PR #4):** the full suite runs **100 tests on real `relate-db==1.6.0`**:
+- **99 ordinary passes:** `test_app` 17, `test_import` 40, independent baseline 12, regression/UI 9, import acceptance 21
+- **1 owner-accepted expected failure:** `test_edge03_bidi_override_known_limitation`
+- 0 unexpected failures, errors, skips or unexpected successes
 
-See the [F-001 round 3](#f-001-round-3--edge-05-ordinary-exception-after-publish) section, then round 2 and F-001. The C-001 and C-002 history follows below them.
+Run the full suite from the repository root:
+```sh
+python -B -m unittest test_app test_import tests.independent.test_baseline_tc01_tc12 tests.independent.test_regression_and_ui tests.independent.test_import_acceptance
+```
+
+See [C-006](#c-006--final-merge-of-pr-4-and-re-verification) below. The sections after it are the historical per-task records, newest first, kept as test evidence; their "current status" lines describe the state at the time.
+
+## C-006 — final merge of PR #4 and re-verification
+Run on 2026-12-12 (Asia/Taipei) on macOS arm64 with Python 3.14.0, relate-db 1.6.0 and Node v22.23.1.
+
+**Merge.**
+- Before merging, PR #4 head was `fe42c5f5f2223a6b07dc1fd58da1736dc85b5f4a` (the approved SHA) and `main` was `e04591773e7d59a693b22756fa89c857a4ae54bd` (as expected). GitHub reported `MERGEABLE` / `CLEAN`.
+- The merge ran as `gh pr merge 4 --merge --match-head-commit fe42c5f…`.
+- Result: merge commit `e4235d46dbe667fad468f3f14c6ad1ecd6ae8dc3`, with parents `e045917` and `fe42c5f`. Its tree is identical to `fe42c5f`. PR #4 shows `MERGED`.
+- All branches (`claude/core`, `claude/import`, `gemini/review`, `gemini/import-qa`) and tag `v0.1.0` (`35eda86`) were unchanged.
+
+**Tests on merged `main`.** Run in an isolated `git archive e4235d4` export, with a fresh venv built from `requirements.txt`:
+```
+$ python -B -m unittest test_app test_import tests.independent.test_baseline_tc01_tc12 tests.independent.test_regression_and_ui tests.independent.test_import_acceptance
+Ran 100 tests in 10.912s
+OK (expected failures=1)
+```
+Counting from the `unittest` result object gave:
+- 100 run, 99 ordinary passes
+- 0 failures, 0 errors, 0 skipped, 0 unexpected successes
+- 1 expected failure, `test_edge03_bidi_override_known_limitation`, failing for its intended reason: `AssertionError: 0 == 0 : BiDi override (U+202E, category Cf) should be rejected`
+
+`data/decisions.rl` SHA-256 was `6ba70566963a8a42cf11abe682e74439489cf5653153a67e1e0246a3a45f6355` before and after.
+
+**Documentation finalization** (branch `claude/final-docs`, documentation only):
+- README: the working-title and draft markers are removed, and the AI disclosure is complete.
+- The North Star dataset has one consistent description.
+- `AGENTS.md` records the owner-approved data exception.
+- G-005 report sections are marked as superseded by G-006.
+- "Relate by Neo4j" naming is used throughout.
+- The storyboard checklist numbering is fixed.
+- The 100-test command is documented.
+- [`docs/DECISIONS.md`](docs/DECISIONS.md) is the new decision log.
+- No code, test, schema or data file changed.
 
 ## F-001 round 3 — EDGE-05 (ordinary exception after publish)
 Run on 2026-12-12 (Asia/Taipei) on macOS arm64 with Python 3.14.0, relate-db 1.6.0 and Node v22.23.1, against PR #3 head `11c1b13`. Antigravity's acceptance suite was taken from `origin/gemini/import-qa` `e731367`.

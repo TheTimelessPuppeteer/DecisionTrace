@@ -17,6 +17,10 @@ These rules apply to every human and AI contributor (ChatGPT, Claude Code, Gemin
 
 ## Data and secrets
 - Never commit credentials, tokens, `.env` files, or real personal or customer data. All demo data must be synthetic.
+  - **Owner-approved exception (C-006, 2026-12-12):** `examples/north-star-team.json` (the North Star dataset) is allowed. A demonstration dataset modeled on DecisionTrace's public GitHub development history, with simulated evidence-withdrawal scenarios.
+    - The exception is limited to that file.
+    - It contains only public project metadata, such as commit, PR and tag references and team-role names, and no personal or customer data.
+    - Every other rule in this section still applies to it and to all other data.
 - Before pushing, inspect every staged file (`git diff --cached --stat`, then review each file). That includes binary stores such as `data/decisions.rl`: check them for non-synthetic content and local paths.
 
 ## Approval gates

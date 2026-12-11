@@ -1,5 +1,10 @@
 # DecisionTrace 最終獨立匯入驗收報告（G-005）
 
+> **Superseded / 已由第 7 節取代（C-006 註記）：** 第 1–6 節為 G-005 針對 PR #3 `fbb569e` 的歷史驗收紀錄，原文保留作為測試證據，未經修改。最終結論以 **第 7 節（G-006 最終整合驗收）** 為準：
+> - EDGE-03 的 BiDi（`U+202E`, `Cf`）斷言已拆分為獨立 `@unittest.expectedFailure`，整合後共 **100 項測試 = 99 項一般通過 + 1 項預期失敗**。第 2、3 節的「4 PASS / 1 FAIL」與「99 項」統計已過時。
+> - 錄影縮放建議以第 7.3 節實測為準（1920×1080 單鏡同框需 **70%**）。第 5 節「75%–80%」建議已過時。
+> - Sections 1–6 are the historical G-005 record and are kept verbatim. Section 7 (G-006) supersedes them: 100 tests = 99 passes + 1 expected failure, and 70% zoom per §7.3.
+
 ## 1. 驗收基本資訊
 
 | 欄位 | 內容 |
@@ -59,6 +64,8 @@
 ---
 
 ## 5. 真實瀏覽器視覺檢查與競賽錄影建議
+
+> *（歷史紀錄；縮放建議已由第 7.3 節取代。）*
 
 於獨立暫存匯入庫啟動 `ui.py`（綁定 `127.0.0.1`），透過瀏覽器實機開啟並執行 `Withdraw E5` → 檢視 → `Restore E5`：
 - **視覺檢查結果**：

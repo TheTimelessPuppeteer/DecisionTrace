@@ -3,6 +3,9 @@
 > **已轉換為相容 JSON**：[`examples/north-star-team.json`](../../examples/north-star-team.json)（`decisiontrace.graph` version `1`）
 > **詳細 GitHub 溯源與事實依據**：[`docs/f002/NORTH_STAR_PROVENANCE.md`](NORTH_STAR_PROVENANCE.md)
 
+> **Dataset description (owner-approved, C-006):** A demonstration dataset modeled on DecisionTrace's public GitHub development history, with simulated evidence-withdrawal scenarios.
+> 中文：以 DecisionTrace 公開 GitHub 開發歷史為模型的展示資料集，證據撤回情境皆為模擬。
+
 ## 1. 設計原則與真實性聲明
 
 - **規模與唯一性**：15 個節點（`E1..E6`、`C1..C4`、`D1..D5`）與 15 條邊（`SUPPORTS` 8、`RELIES_ON` 4、`DEPENDS_ON` 3），跨標籤 ID 全域唯一，且所有標題皆控制在 **26 字元以內**，確保 `ui.py`（上限 28 字元）完整顯示不截斷。
