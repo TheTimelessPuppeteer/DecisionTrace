@@ -5,6 +5,7 @@ Reproducible tests created during DecisionTrace **G-003** regression acceptance 
 ## Files
 - `test_baseline_tc01_tc12.py`: Reproducible implementation of baseline cases `TC-01` through `TC-12` (with G-003 approved `impact` + `direct` precedence spec for `TC-06`).
 - `test_regression_and_ui.py`: Read-only audit of `data/decisions.rl`, live HTTP server tests (`ui.py`), Host/Origin security tests, URL-encoding test, and Node.js execution of `ui.py`'s inline JS `render(data)` across normal, XSS, empty-graph, and missing-title edge cases.
+- `test_import_acceptance.py`: Independent acceptance tests (`IQ-01`–`IQ-16` and `EDGE-01`–`EDGE-05`) for `decisiontrace.graph` v1 JSON import and `examples/north-star-team.json`.
 
 ## How to Run
 Run against the current working tree (or after PR #1 is merged into `main`):

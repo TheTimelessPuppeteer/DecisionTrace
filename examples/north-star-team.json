@@ -1,0 +1,43 @@
+{
+  "schema": "decisiontrace.graph",
+  "version": 1,
+  "description": "North Star AI Team engineering graph (v0.1.0 records; D4/D5 are planned decisions; D5 is a modeled independent control branch; withdrawals are simulated what-if scenarios).",
+  "evidence": [
+    {"id": "E1", "title": "ChatGPT prototype & plan", "status": "valid"},
+    {"id": "E2", "title": "Claude C-001 Relate 1.6.0", "status": "valid"},
+    {"id": "E3", "title": "Gemini G-002/003 QA audit", "status": "valid"},
+    {"id": "E4", "title": "Claude C-002 UI fix 17/17", "status": "valid"},
+    {"id": "E5", "title": "Gemini G-004 accept 21/21", "status": "valid"},
+    {"id": "E6", "title": "README & demo store check", "status": "valid"}
+  ],
+  "claims": [
+    {"id": "C1", "title": "Relate .rl persists well"},
+    {"id": "C2", "title": "Traversal bounds verified"},
+    {"id": "C3", "title": "UI render & Host/Origin OK"},
+    {"id": "C4", "title": "Docs & demo copy prepared"}
+  ],
+  "decisions": [
+    {"id": "D1", "title": "Merge PR #1 (claude/core)"},
+    {"id": "D2", "title": "Tag v0.1.0 (35eda86)"},
+    {"id": "D3", "title": "Start F-002 import QA"},
+    {"id": "D4", "title": "Plan: record final demo"},
+    {"id": "D5", "title": "Plan: publish AI checklist"}
+  ],
+  "relationships": [
+    {"type": "SUPPORTS", "from": "E2", "to": "C1"},
+    {"type": "SUPPORTS", "from": "E3", "to": "C1"},
+    {"type": "SUPPORTS", "from": "E2", "to": "C2"},
+    {"type": "SUPPORTS", "from": "E3", "to": "C2"},
+    {"type": "SUPPORTS", "from": "E4", "to": "C3"},
+    {"type": "SUPPORTS", "from": "E5", "to": "C3"},
+    {"type": "SUPPORTS", "from": "E1", "to": "C4"},
+    {"type": "SUPPORTS", "from": "E6", "to": "C4"},
+    {"type": "RELIES_ON", "from": "D1", "to": "C1"},
+    {"type": "RELIES_ON", "from": "D1", "to": "C2"},
+    {"type": "RELIES_ON", "from": "D1", "to": "C3"},
+    {"type": "RELIES_ON", "from": "D5", "to": "C4"},
+    {"type": "DEPENDS_ON", "from": "D2", "to": "D1"},
+    {"type": "DEPENDS_ON", "from": "D3", "to": "D2"},
+    {"type": "DEPENDS_ON", "from": "D4", "to": "D3"}
+  ]
+}
