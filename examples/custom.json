@@ -1,0 +1,38 @@
+{
+  "schema": "decisiontrace.graph",
+  "version": 1,
+  "description": "Synthetic example: a fictional mobile checkout redesign. Not real data.",
+  "evidence": [
+    {"id": "EV-USAB", "title": "Usability study: 9 of 12 completed checkout", "status": "valid"},
+    {"id": "EV-SURVEY", "title": "Pilot survey favours one-page checkout", "status": "valid"},
+    {"id": "EV-LOAD", "title": "Load test: 500 req/s at p95 under 300 ms", "status": "valid"},
+    {"id": "EV-VENDOR", "title": "Vendor confirmed 3-D Secure support", "status": "valid"}
+  ],
+  "claims": [
+    {"id": "CL-UX", "title": "One-page checkout is usable"},
+    {"id": "CL-SCALE", "title": "Backend handles launch traffic"},
+    {"id": "CL-PAY", "title": "3-D Secure works in the new flow"}
+  ],
+  "decisions": [
+    {"id": "DEC-FLOW", "title": "Adopt one-page checkout"},
+    {"id": "DEC-INFRA", "title": "Keep current server capacity"},
+    {"id": "DEC-PAY", "title": "Integrate vendor 3-D Secure SDK"},
+    {"id": "DEC-BETA", "title": "Open public beta"},
+    {"id": "DEC-MKT", "title": "Schedule launch campaign"},
+    {"id": "DEC-GA", "title": "General availability release"}
+  ],
+  "relationships": [
+    {"type": "SUPPORTS", "from": "EV-USAB", "to": "CL-UX"},
+    {"type": "SUPPORTS", "from": "EV-SURVEY", "to": "CL-UX"},
+    {"type": "SUPPORTS", "from": "EV-LOAD", "to": "CL-SCALE"},
+    {"type": "SUPPORTS", "from": "EV-VENDOR", "to": "CL-PAY"},
+    {"type": "RELIES_ON", "from": "DEC-FLOW", "to": "CL-UX"},
+    {"type": "RELIES_ON", "from": "DEC-INFRA", "to": "CL-SCALE"},
+    {"type": "RELIES_ON", "from": "DEC-PAY", "to": "CL-PAY"},
+    {"type": "DEPENDS_ON", "from": "DEC-BETA", "to": "DEC-FLOW"},
+    {"type": "DEPENDS_ON", "from": "DEC-BETA", "to": "DEC-INFRA"},
+    {"type": "DEPENDS_ON", "from": "DEC-MKT", "to": "DEC-BETA"},
+    {"type": "DEPENDS_ON", "from": "DEC-GA", "to": "DEC-BETA"},
+    {"type": "DEPENDS_ON", "from": "DEC-GA", "to": "DEC-PAY"}
+  ]
+}
