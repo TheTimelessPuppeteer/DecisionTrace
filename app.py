@@ -41,6 +41,8 @@ RETURN DISTINCT beyond.id AS id ORDER BY id
 REVIEW = {'direct': 'REVIEW REQUIRED (DIRECT)', 'downstream': 'REVIEW REQUIRED (DOWNSTREAM)', 'none': 'NO WITHDRAWAL FLAG'}
 EDGES = 'MATCH (a)-[r]->(b) RETURN a.id AS source, type(r) AS relation, b.id AS target ORDER BY source, target'
 CLAIMS = 'MATCH (c:Claim) RETURN c.id AS id, c.title AS title ORDER BY id'
+# import-json exit status when the store was published but the report printed afterwards failed.
+IMPORTED_REPORT_FAILED = 3
 
 
 def rows(conn, query, params=None):
@@ -98,17 +100,28 @@ def main():
     if args.command == 'import-json':
         from graph_import import GraphImportError, import_graph
         try:
-            import_graph(args.json_file, args.db)
+            counts = import_graph(args.json_file, args.db)
         except GraphImportError as exc:
             sys.exit(f'Import refused; nothing was written to {args.db}:\n{exc}')
-        except relate.Error as exc:
+        except (relate.Error, OSError) as exc:
             sys.exit(f'Import failed; nothing was written to {args.db}: {exc}')
+        # The store now exists: say so before the report, so a report failure can't read as a failed import.
+        print(f'Imported {counts["nodes"]} nodes and {counts["relationships"]} relationships into {args.db}',
+              file=sys.stderr)
+        try:
+            with relate.connect(str(args.db), read_only=True) as conn:
+                print(json.dumps(report(conn), indent=2, ensure_ascii=False))
+        except (relate.Error, OSError) as exc:
+            print(f'The import succeeded and {args.db} was created, but the follow-up report failed: {exc}\n'
+                  f'Do not re-import; run `python app.py --db {args.db} report` instead.', file=sys.stderr)
+            sys.exit(IMPORTED_REPORT_FAILED)
+        return
     elif args.command == 'init':
         args.db.parent.mkdir(parents=True, exist_ok=True)
     elif not args.db.exists():
         sys.exit(f'No store at {args.db}; run `python app.py init` first.')
-    # Only init and withdraw/restore write here (import-json published above); report never seeds or writes.
-    with relate.connect(str(args.db), read_only=args.command in ('report', 'import-json')) as conn:
+    # Only init and withdraw/restore write here; report never seeds or writes.
+    with relate.connect(str(args.db), read_only=args.command == 'report') as conn:
         if args.command == 'init':
             seed(conn)
         elif args.command in ('withdraw', 'restore'):

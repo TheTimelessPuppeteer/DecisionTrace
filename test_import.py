@@ -1,8 +1,12 @@
+import contextlib
 import copy
+import errno
 import hashlib
 import http.client
+import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -13,6 +17,7 @@ from http.server import HTTPServer
 from pathlib import Path
 from unittest import mock
 import relate
+import app
 import graph_import
 from app import report, set_status
 from graph_import import GraphImportError, import_graph
@@ -43,6 +48,20 @@ def sha(path):
 
 def run_app(*args):
     return subprocess.run([sys.executable, str(ROOT / 'app.py'), *args], capture_output=True, text=True)
+
+
+def browser_paths(action, ids):
+    """The path a WHATWG URL parser (as in browsers) requests for the page's button URL for each ID."""
+    script = ("console.log(JSON.stringify(JSON.parse(process.argv[1]).map(id => "
+              f"new URL('/api/{action}/' + encodeURIComponent(id), 'http://127.0.0.1:8000/').pathname)))")
+    proc = subprocess.run(['node', '-e', script, json.dumps(ids)], capture_output=True, text=True, timeout=15)
+    if proc.returncode:
+        raise AssertionError(proc.stderr)
+    return json.loads(proc.stdout)
+
+
+def as_root():
+    return hasattr(os, 'geteuid') and os.geteuid() == 0
 
 
 class ImportTestCase(unittest.TestCase):
@@ -106,6 +125,7 @@ class SuccessfulImportTest(ImportTestCase):
         proc = run_app('--db', str(self.dest), 'import-json', str(EXAMPLE))
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(len(json.loads(proc.stdout)['edges']), 12)
+        self.assertIn(f'Imported 13 nodes and 12 relationships into {self.dest}', proc.stderr)
         proc = run_app('--db', str(self.dest), 'import-json', str(EXAMPLE))
         self.assertEqual(proc.returncode, 1)
         self.assertIn('already exists; refusing to overwrite', proc.stderr)
@@ -143,6 +163,33 @@ class MalformedInputTest(ImportTestCase):
             import_graph(self.tmp / 'nope.json', self.dest)
         self.assertIn('cannot read', str(ctx.exception))
         self.assert_nothing_published()
+
+    def test_malformed_unicode(self):
+        raw = json.dumps(MINIMAL).encode('utf-8')
+        for data, fragment in [
+            (b'\xef\xbb\xbf' + raw, 'starts with a byte-order mark'),
+            (json.dumps(MINIMAL).encode('utf-16'), 'not valid UTF-8'),
+            (raw.replace(b'Test passed', b'Test \xed\xa0\x80'), 'not valid UTF-8'),  # UTF-8-encoded surrogate
+            (raw.replace(b'Test passed', b'Test \xc0\xaf'), 'not valid UTF-8'),  # overlong '/'
+            (raw[:-2] + b'\xe2\x82', 'not valid UTF-8'),  # truncated multi-byte sequence
+        ]:
+            with self.subTest(fragment=fragment, data=data[:12]):
+                path = self.tmp / 'bad.json'
+                path.write_bytes(data)
+                with self.assertRaises(GraphImportError) as ctx:
+                    import_graph(path, self.dest)
+                self.assertIn(fragment, str(ctx.exception))
+                self.assert_nothing_published()
+        # JSON escapes can still produce strings that are not valid Unicode or contain C1 controls.
+        text = json.dumps(MINIMAL).replace('"E1"', '"E\\ud800"').replace('Ship feature', 'Ship \\udfff')
+        self.assert_refused(text.replace('"Feature works"', '"Feature \\u0085works"'),
+                            "evidence[0].id contains an unpaired surrogate", 'decisions[0].title contains an unpaired surrogate',
+                            'claims[0].title must not contain control characters')
+        # A properly paired escape is fine and stored verbatim.
+        self.assertEqual(import_graph(self.write(json.dumps(MINIMAL).replace('Test passed', 'Test \\ud83d\\ude00')),
+                                      self.dest), {'nodes': 4, 'relationships': 3})
+        with relate.connect(str(self.dest), read_only=True) as conn:
+            self.assertEqual(report(conn)['evidence'][0]['title'], 'Test \U0001F600')
 
     def test_oversized_file(self):
         with mock.patch.object(graph_import, 'MAX_FILE_BYTES', 50):
@@ -207,6 +254,18 @@ class ValidationRulesTest(ImportTestCase):
     def test_duplicate_relationship(self):
         self.assert_refused(self.doc(relationships=MINIMAL['relationships'] + [{'type': 'RELIES_ON', 'from': 'D1', 'to': 'C1'}]),
                             "relationships[3] duplicates relationships[1] (RELIES_ON 'D1' -> 'C1')")
+
+    def test_dot_ids_are_reserved(self):
+        for key, node in [('evidence', {'id': '.', 'title': 't', 'status': 'valid'}),
+                          ('claims', {'id': '..', 'title': 't'}), ('decisions', {'id': '.', 'title': 't'})]:
+            with self.subTest(key=key, id=node['id']):
+                error = self.assert_refused(self.doc(**{key: MINIMAL[key] + [node]}), f"id {node['id']!r} is reserved")
+                self.assertEqual(len(error.errors), 1, error.errors)
+        # Reported once, without follow-on "unknown node" errors for its relationships.
+        error = self.assert_refused(self.doc(evidence=[{'id': '..', 'title': 't', 'status': 'valid'}],
+                                             relationships=[{'type': 'SUPPORTS', 'from': '..', 'to': 'C1'}]),
+                                    "evidence[0].id '..' is reserved")
+        self.assertEqual(len(error.errors), 1, error.errors)
 
     def test_missing_references(self):
         self.assert_refused(self.doc(relationships=[{'type': 'SUPPORTS', 'from': 'E404', 'to': 'C1'},
@@ -314,6 +373,91 @@ class DestinationProtectionTest(ImportTestCase):
         self.assertEqual(sorted(p.name for p in COMMITTED_DB.parent.iterdir()), ['decisions.rl'])
 
 
+class FilesystemErrorTest(ImportTestCase):
+    """Real filesystem failures: refused or failed cleanly, nothing published, no staging left behind."""
+
+    def test_unreadable_input(self):
+        (self.tmp / 'dir.json').mkdir()
+        with self.assertRaises(GraphImportError) as ctx:
+            import_graph(self.tmp / 'dir.json', self.dest)
+        self.assertIn('cannot read', str(ctx.exception))
+        if not as_root():
+            path = self.write(MINIMAL, 'locked.json')
+            path.chmod(0)
+            try:
+                with self.assertRaises(GraphImportError) as ctx:
+                    import_graph(path, self.dest)
+            finally:
+                path.chmod(0o644)
+            self.assertIn('cannot read', str(ctx.exception))
+        self.assertFalse(self.dest.parent.exists())
+
+    def test_destination_parent_is_a_file(self):
+        (self.tmp / 'afile').write_text('keep me')
+        with self.assertRaises(OSError):
+            import_graph(EXAMPLE, self.tmp / 'afile' / 'graph.rl')
+        self.assertEqual((self.tmp / 'afile').read_text(), 'keep me')
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ['afile'])
+
+    @unittest.skipIf(as_root(), 'root ignores directory permissions')
+    def test_destination_directory_not_writable(self):
+        self.dest.parent.mkdir()
+        self.dest.parent.chmod(0o555)
+        try:
+            with self.assertRaises(PermissionError):
+                import_graph(EXAMPLE, self.dest)
+        finally:
+            self.dest.parent.chmod(0o755)
+        self.assert_nothing_published()
+
+    def test_publish_failure_removes_staging(self):
+        # e.g. a filesystem without hard links (EPERM/ENOTSUP) or a cross-device link (EXDEV)
+        for code in (errno.EPERM, errno.EXDEV, errno.ENOTSUP):
+            with self.subTest(errno=errno.errorcode[code]):
+                with mock.patch.object(graph_import.os, 'link', side_effect=OSError(code, os.strerror(code))):
+                    with self.assertRaises(OSError):
+                        import_graph(EXAMPLE, self.dest)
+                self.assert_nothing_published()
+
+    def test_cli_reports_filesystem_errors_without_traceback(self):
+        (self.tmp / 'afile').write_text('keep me')
+        (self.tmp / 'dir.json').mkdir()
+        for args, message in [(('--db', str(self.tmp / 'afile' / 'g.rl'), 'import-json', str(EXAMPLE)), 'Import failed; nothing was written to'),
+                              (('--db', str(self.dest), 'import-json', str(self.tmp / 'dir.json')), 'cannot read')]:
+            with self.subTest(args=args):
+                proc = run_app(*args)
+                self.assertEqual(proc.returncode, 1)
+                self.assertIn(message, proc.stderr)
+                self.assertNotIn('Traceback', proc.stderr)
+        self.assertFalse(os.path.lexists(self.dest))
+
+
+class CliReportAfterImportTest(ImportTestCase):
+    """F1-03: once the store is published, a failing report must not read as a failed import."""
+
+    def test_report_failure_after_publish_says_store_exists(self):
+        def broken_report(conn):
+            raise relate.OperationalError('simulated report failure')
+
+        out, err = io.StringIO(), io.StringIO()
+        argv = ['app.py', '--db', str(self.dest), 'import-json', str(EXAMPLE)]
+        with mock.patch.object(sys, 'argv', argv), mock.patch.object(app, 'report', broken_report), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit) as ctx:
+                app.main()
+        self.assertEqual(ctx.exception.code, app.IMPORTED_REPORT_FAILED)
+        message = err.getvalue()
+        self.assertIn(f'Imported 13 nodes and 12 relationships into {self.dest}', message)
+        self.assertIn(f'The import succeeded and {self.dest} was created, but the follow-up report failed', message)
+        self.assertIn('Do not re-import', message)
+        self.assertNotIn('nothing was written', message)
+        self.assertEqual(out.getvalue(), '')
+        # The published store is complete and usable from a fresh process.
+        proc = run_app('--db', str(self.dest), 'report')
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(len(json.loads(proc.stdout)['edges']), 12)
+
+
 class FailureCleanupTest(ImportTestCase):
     def test_validation_failure_writes_nothing(self):
         self.assert_refused(self.doc(version=9), 'version')
@@ -384,6 +528,47 @@ class ImportedGraphUiTest(ImportTestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+    @unittest.skipUnless(shutil.which('node'), 'node not installed; JS render tests need Node.js')
+    def test_prototype_named_ids_render(self):
+        """F1-01: IDs that name Object.prototype members are ordinary keys in the page."""
+        doc = self.doc(evidence=[{'id': '__proto__', 'title': 'proto evidence', 'status': 'withdrawn'}],
+                       claims=[{'id': 'constructor', 'title': 'ctor claim'}],
+                       decisions=[{'id': 'toString', 'title': 'a'}, {'id': 'valueOf', 'title': 'b'},
+                                  {'id': 'hasOwnProperty', 'title': 'c'}],
+                       relationships=[{'type': 'SUPPORTS', 'from': '__proto__', 'to': 'constructor'},
+                                      {'type': 'RELIES_ON', 'from': 'toString', 'to': 'constructor'},
+                                      {'type': 'DEPENDS_ON', 'from': 'valueOf', 'to': 'toString'},
+                                      {'type': 'DEPENDS_ON', 'from': 'hasOwnProperty', 'to': 'valueOf'}])
+        import_graph(self.write(doc), self.dest)
+        with relate.connect(str(self.dest), read_only=True) as conn:
+            data = report(conn)
+        out = render_page(data)
+        self.assertEqual(out['svg'].count('<rect '), 5)
+        self.assertEqual(out['svg'].count('marker-end="url(#arr)"'), len(data['edges']))
+        for label in ('Evidence __proto__', 'Claim constructor', 'Decision hasOwnProperty', 'Decision toString',
+                      'Decision valueOf'):
+            self.assertIn(f'>{label}</text>', out['svg'])
+        # Fill order: evidence, claim, then decisions by id (hasOwnProperty, toString, valueOf).
+        self.assertEqual(re.findall(r'<rect [^>]*fill="([^"]+)"', out['svg']), ['--bad', '--claim', '--warn', '--bad', '--warn'])
+        self.assertIn('data-act="restore" data-id="__proto__"', out['evidence'])
+        status, data = handle(self.dest, 'POST', '/api/restore/__proto__')
+        self.assertEqual((status, data['evidence'][0]['status']), (200, 'valid'))
+
+    @unittest.skipUnless(shutil.which('node'), 'node not installed; the URL check uses Node\'s WHATWG URL parser')
+    def test_accepted_ids_survive_browser_url_normalization(self):
+        """F1-02: every accepted ID reaches the API intact; '.' and '..' would not, so they are rejected."""
+        self.assertEqual(browser_paths('withdraw', ['.', '..']), ['/api/withdraw/', '/api/'])
+        ids = ['...', '.a', '%2e', '%2E%2E', '?x#y', 'a\\b', ' . ', '/', '__proto__', 'EV 1/α']
+        doc = self.doc(evidence=[{'id': i, 'title': 't', 'status': 'valid'} for i in ids],
+                       relationships=[{'type': 'SUPPORTS', 'from': i, 'to': 'C1'} for i in ids] + MINIMAL['relationships'][1:])
+        import_graph(self.write(doc), self.dest)
+        for action, status in (('withdraw', 'withdrawn'), ('restore', 'valid')):
+            for evidence_id, path in zip(ids, browser_paths(action, ids)):
+                with self.subTest(action=action, id=evidence_id, path=path):
+                    code, data = handle(self.dest, 'POST', path)
+                    self.assertEqual(code, 200, data)
+                    self.assertEqual(next(e['status'] for e in data['evidence'] if e['id'] == evidence_id), status)
 
     @unittest.skipUnless(shutil.which('node'), 'node not installed; JS render tests need Node.js')
     def test_page_renders_imported_graph(self):

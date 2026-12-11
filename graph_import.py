@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import tempfile
+import unicodedata
 from pathlib import Path
 
 SCHEMA = 'decisiontrace.graph'
@@ -18,6 +19,8 @@ MAX_RELATIONSHIPS = 50_000
 MAX_ID_LENGTH = 200
 MAX_TITLE_LENGTH = 500
 MAX_REPORTED_ERRORS = 50
+# Browsers rewrite '.' and '..' URL path segments (even as %2E), so the UI could never address these IDs.
+RESERVED_IDS = ('.', '..')
 STATUSES = ('valid', 'withdrawn')
 
 # Node collections: JSON key -> (Relate label, allowed fields). Labels are fixed here, never read from input.
@@ -89,6 +92,10 @@ def load_document(path):
         text = path.read_text(encoding='utf-8')
     except UnicodeDecodeError as exc:
         raise GraphImportError([f'{path} is not valid UTF-8: {exc.reason} at byte {exc.start}']) from None
+    except OSError as exc:
+        raise GraphImportError([f'cannot read {path}: {exc.strerror or exc}']) from None
+    if text.startswith('\ufeff'):
+        raise GraphImportError([f'{path} starts with a byte-order mark; save it as UTF-8 without a BOM'])
     try:
         return json.loads(text, object_pairs_hook=_no_duplicate_keys, parse_constant=_reject_constant)
     except json.JSONDecodeError as exc:
@@ -104,7 +111,9 @@ def _check_text(value, where, max_length, errors):
         errors.append(f'{where} must not be empty')
     elif len(value) > max_length:
         errors.append(f'{where} is {len(value)} characters; the limit is {max_length}')
-    elif any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+    elif any(unicodedata.category(ch) == 'Cs' for ch in value):
+        errors.append(f'{where} contains an unpaired surrogate (\\ud800-\\udfff), which is not valid Unicode')
+    elif any(unicodedata.category(ch) == 'Cc' for ch in value):
         errors.append(f'{where} must not contain control characters')
     else:
         return True
@@ -155,6 +164,9 @@ def validate(doc):
                 _check_text(item['title'], f'{where}.title', MAX_TITLE_LENGTH, errors)
             if label == 'Evidence' and 'status' not in missing and item['status'] not in STATUSES:
                 errors.append(f'{where}.status must be one of {", ".join(STATUSES)}, got {item["status"]!r}')
+            if id_ok and node_id in RESERVED_IDS:
+                errors.append(f'{where}.id {node_id!r} is reserved: browsers rewrite "." and ".." in URLs, '
+                              'so the UI could not address it')
             if id_ok:
                 if node_id in label_of:
                     errors.append(f'{where}.id {node_id!r} is already used by {_a(label_of[node_id])}; '
@@ -251,6 +263,8 @@ def import_graph(json_path, dest):
     """Validate json_path and publish it as a new Relate store at dest. Returns {'nodes': n, 'relationships': m}.
 
     Refuses to overwrite dest. On any failure nothing is left at dest and the temporary store is removed.
+    Raises GraphImportError for refused input or an existing dest, relate.Error or OSError if writing or
+    publishing fails; all of these happen before dest exists.
     """
     import relate
     dest = Path(dest)

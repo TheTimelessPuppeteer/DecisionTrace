@@ -1,12 +1,82 @@
-# Verification log — tasks C-001, C-002 and F-001 (Claude Code)
+# Verification log — tasks C-001, C-002, F-001 and F-001 round 2 (Claude Code)
 
-**Current status (F-001, branch `claude/import`, based on v0.1.0 `35eda86`):**
-- **67/67 tests pass**, all against real `relate-db==1.6.0`:
-  - the existing 17 Claude tests
-  - the existing 21 Antigravity tests, unmodified
-  - 29 new import tests
+**Current status (F-001 round 2, branch `claude/import`, PR #3, based on v0.1.0 `35eda86`):**
+- **77/77 tests pass**, all against real `relate-db==1.6.0`:
+  - 17 `test_app.py` tests
+  - 21 Antigravity tests, unmodified
+  - 39 import tests: the 29 from F-001 plus 10 new regression tests
 
-See the [F-001](#f-001--custom-decision-graph-import-v020-work) section. The C-001 and C-002 history follows below it.
+See the [F-001 round 2](#f-001-round-2--pr-3-review-fixes-chatgpt-f1-01f1-03) section, then [F-001](#f-001--custom-decision-graph-import-v020-work). The C-001 and C-002 history follows below them.
+
+## F-001 round 2 — PR #3 review fixes (ChatGPT F1-01…F1-03)
+Run on 2026-12-12 (Asia/Taipei) on macOS arm64 with Python 3.14.0, relate-db 1.6.0, Node v22.23.1 and headless Chrome 158.0.8127.109, against PR #3 head `dda0744`.
+
+### Defects reproduced before fixing
+Every defect below was reproduced on `dda0744` with real Relate. The browser findings came from real headless Chrome driven over the DevTools protocol, and the rendering findings from the page's real `render(data)` running in Node.
+
+| ID | Reproduction on `dda0744` | Result |
+|---|---|---|
+| F1-01 | Imported evidence `__proto__` (withdrawn), claim `constructor`, and decisions `toString`, `valueOf` and `hasOwnProperty`, then rendered the real report. | **Defect.** 4 of 5 nodes were drawn: `__proto__` was missing because `nodes['__proto__'] = …` sets the object's prototype instead of adding a key. Its edge was still drawn. `constructor`, `toString` and the others rendered correctly. |
+| F1-02 | Imported evidence `.`, `..` and `EV-OK`, then clicked Withdraw and Restore in Chrome. | **Defect.** Chrome sent `POST /api/withdraw/` for `.` and `POST /api/` for `..`, and the server returned 404 ("not found") both times. Chrome normalizes `%2E` and `%2e%2E` the same way (`new URL()` check), so percent-encoding is no workaround. `EV-OK` worked. |
+| F1-03 | `app.main()` with `report()` made to raise `relate.OperationalError` after a successful import (fault injected only into the report; real Relate otherwise). | **Defect.** The command printed a raw traceback and exited 1, with no message, although the store had been published and was complete. Re-running would get "already exists". |
+| FS | The input was a directory; the input had mode 000; a `--db` parent was a regular file; a `--db` parent had mode 555; `os.link` raised EPERM (injected). | **Defect (messages only).** Each case gave a raw Python traceback. Cleanup was **correct** every time: no destination and no staging directory. This corrects the F-001 limitation below, which said unsupported hard links "fail cleanly"; the cleanup was clean, but the message was a traceback. |
+| Unicode | The JSON escape `"E\ud800"` (a lone surrogate) in an ID. | **Defect (late detection).** Validation accepted it. Relate did not store it verbatim, and post-write verification refused the import with "verification failed: expected 1 nodes, store has 1 or their properties differ". Nothing was published, but the message was misleading. |
+| Unicode | U+0085 (a C1 control character) in an ID. | **Defect.** It was accepted and imported, although the schema says "no control characters". |
+| Unicode | A UTF-8 BOM; UTF-16; raw UTF-8-encoded surrogate bytes. | Already refused before writing. The BOM message was Python-specific ("decode using utf-8-sig"). |
+
+### Fixes
+| File | Change |
+|---|---|
+| `ui.py` | `render()` now keys `kind`, `status` and `nodes` with `Map` instead of plain objects. No other UI change: the C-002 Host/Origin checks, path decoding and layout are untouched. |
+| `graph_import.py` | `.` and `..` are rejected as IDs for every node kind, reported once with no follow-on "unknown node" errors. Unpaired surrogates (category `Cs`) and all `Cc` control characters, C0, DEL and C1, are rejected with clear messages. A BOM gets a clear message. An unreadable input, such as a directory or a permission error, gives "cannot read". Publishing behaviour is unchanged: validate, write to a temporary store, verify, `os.link`, clean up in `finally`. |
+| `app.py` | `import-json` catches `OSError` as well as `relate.Error` and reports "Import failed; nothing was written". After publishing it prints `Imported N nodes and M relationships into PATH` to stderr **before** running the report. If the report then fails, it says the store was created, says not to re-import, and exits **3** (`IMPORTED_REPORT_FAILED`). The other commands are unchanged. |
+| `docs/import-schema.md`, `README.md` | Documented the reserved IDs, the Unicode rules, the error and exit-code table, and that the size limits are **unbenchmarked**. |
+
+### Test results
+```
+$ .venv/bin/python -B -m unittest -v                     # test_app (17) + test_import (39)
+Ran 56 tests in 3.231s
+OK
+$ .venv/bin/python -B -m unittest discover -s tests/independent -v
+Ran 21 tests in 3.453s
+OK
+```
+**77/77 pass:** 0 failures, 0 errors, 0 skipped. `test_app.py` and `tests/independent/` were not modified. `data/decisions.rl` SHA-256 was `6ba70566…6355` before and after.
+
+**New regression tests in `test_import.py` (10):**
+
+| Test | Covers |
+|---|---|
+| `ImportedGraphUiTest.test_prototype_named_ids_render` | F1-01. All 5 nodes and 4 edges are drawn. The labels are present. The fills are correct, including withdrawn `__proto__` in red and direct/downstream decisions. There is a Restore button for `__proto__`, and the API restores it. |
+| `ImportedGraphUiTest.test_accepted_ids_survive_browser_url_normalization` | F1-02. Node's WHATWG URL parser, the same algorithm browsers use, shows that `.` and `..` lose the ID. Ten accepted tricky IDs (`...`, `.a`, `%2e`, `%2E%2E`, `?x#y`, `a\b`, ` . `, `/`, `__proto__`, `EV 1/α`) are sent along the exact path the button would request and reach `handle()` intact, for both withdraw and restore. |
+| `ValidationRulesTest.test_dot_ids_are_reserved` | F1-02. `.` and `..` are rejected in evidence, claims and decisions, with exactly one error each. |
+| `CliReportAfterImportTest.test_report_failure_after_publish_says_store_exists` | F1-03. Exit 3 with the "Imported …" and "import succeeded … was created" messages, and never "nothing was written". The store reopens in a fresh process with all 12 edges. |
+| `MalformedInputTest.test_malformed_unicode` | BOM, UTF-16, encoded surrogate bytes, an overlong sequence and a truncated sequence are refused before writing. Lone-surrogate escapes and U+0085 are refused at validation. A paired surrogate escape (😀) is stored verbatim. |
+| `FilesystemErrorTest` (5) | An input that is a directory, or has mode 000, is refused. A `--db` parent that is a file is untouched. A `--db` parent at 0555 leaves nothing behind. `os.link` failing with EPERM, EXDEV or ENOTSUP removes staging. The CLI shows these errors without a traceback. |
+
+`test_cli_import_json` gained one assertion, the `Imported 13 nodes and 12 relationships` line. No existing assertion was weakened.
+
+**Confirmed that the new tests catch the defects.** The new `test_import.py`, run against an unmodified `git archive dda0744` export, gives `FAILED (failures=10, errors=2)` across 7 test methods: F1-01, F1-02 reserved IDs, F1-03, Unicode, the `Imported` line, and both CLI/read-error filesystem tests. Three tests also pass on `dda0744`:
+- `test_destination_parent_is_a_file`
+- `test_destination_directory_not_writable`
+- `test_publish_failure_removes_staging`
+
+This confirms that cleanup and destination protection were already intact and are preserved. `test_accepted_ids_survive_browser_url_normalization` also passes on `dda0744`, because those IDs were already accepted and handled. It guards the accepted set going forward.
+
+### Real-browser verification after the fix
+Run in headless Chrome 158 over the DevTools protocol, with the scratch driver `cdp_ids.mjs`. For each ID it clicks the row's real button, then reads that row's status and the error line.
+- **Imported store with tricky IDs.** Evidence IDs `__proto__`, `constructor`, `...`, `%2e`, `?x#y`, `a\b`, ` . ` and `/`; claim `toString`; decisions `valueOf` and `hasOwnProperty`. Withdraw and then Restore passed for all 8 evidence items, every POST returned 200, and the graph drew 11 of 11 nodes. Server log excerpt: `POST /api/withdraw/%252e 200`, `POST /api/withdraw/%3Fx%23y 200`, `POST /api/withdraw/%20.%20 200`.
+- **Copy of the demo store** (`data/decisions.rl` copied to scratch). Withdraw and then Restore passed for E1, E2 and E3, with 9 nodes drawn.
+- **`.` and `..`.** `import-json` now refuses them with exit 1 and `evidence[0].id '.' is reserved: browsers rewrite "." and ".." in URLs, so the UI could not address it`, and creates no file.
+
+### Remaining limitations (round 2)
+- `.` and `..` are rejected rather than supported. Supporting them would mean moving the ID out of the URL path, which changes the API that Antigravity's suite tests.
+- **Unicode normalization.** Visually identical IDs that differ in normalization, such as NFC `é` and NFD `e`+U+0301, count as different IDs. Bidirectional and other invisible format characters (category `Cf`) are allowed.
+- **Size limits.** The limits (10 MB, 10,000 nodes, 50,000 relationships) remain **unbenchmarked** defaults.
+- **Leftover directories.** After a filesystem failure, parent directories that `import-json` created for `--db` can remain, empty.
+- **Simulated failures.** The `EPERM`, `EXDEV` and `ENOTSUP` link failures and the report failure are injected in tests. Every other filesystem case uses the real filesystem. A real filesystem without hard links was not available.
+- **Root.** The permission tests skip when run as root; they were not skipped in this run.
+- The F-001 limitations below still apply, apart from the corrected hard-link wording.
 
 ## F-001 — custom decision graph import (v0.2.0 work)
 Run on 2026-12-11 (Asia/Taipei) on macOS arm64 with Python 3.14.0, relate-db 1.6.0 and Node v22.23.1.
@@ -75,7 +145,7 @@ $ python app.py --db demo/custom.rl import-json examples/custom.json   -> "demo/
 - **No editing.** Import creates a new store only. There is no merge into an existing store, no re-import or update, and no editing.
 - **Not stored:** `description` and any per-relationship metadata.
 - **Crowded layout.** The UI uses a fixed three-column alphabetical layout. On larger imported graphs edges cross and `DEPENDS_ON` labels overlap. The UI works, but a redesign was out of scope.
-- **Filesystem requirement.** Publishing needs a filesystem that supports hard links; the staging directory sits next to the destination. Where links are unsupported, the import fails cleanly and leaves no destination.
+- **Filesystem requirement.** Publishing needs a filesystem that supports hard links; the staging directory sits next to the destination. Where links are unsupported, the import leaves no destination and no staging files. *(Corrected in round 2: before round 2 the CLI showed a raw traceback in this case. It now prints "Import failed; nothing was written".)*
 - **Limits not tuned.** The size limits (10 MB, 10,000 nodes, 50,000 relationships) are conservative defaults and were not benchmarked.
 - **Self-loops.** `DEPENDS_ON` self-loops are rejected on import, even though the traversal itself handles them.
 
