@@ -4,22 +4,23 @@ import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-from app import DEFAULT_DB, report, seed, set_status
+from app import DEFAULT_DB, report, set_status
 
 ACTIONS = {'withdraw': 'withdrawn', 'restore': 'valid'}
 
 
 def handle(db, method, path):
-    """Return (status, payload) for an API request; each call opens and closes the Relate store."""
+    """Return (status, payload) for an API request; each call opens and closes the Relate store.
+    Reports open it read-only; the store is never created or seeded here (use `python app.py init`)."""
     import relate
     parts = path.split('?')[0].strip('/').split('/')
     is_report = method == 'GET' and parts == ['api', 'report']
     is_action = method == 'POST' and len(parts) == 3 and parts[0] == 'api' and parts[1] in ACTIONS
     if not (is_report or is_action):
         return 404, {'error': 'not found'}
-    Path(db).parent.mkdir(parents=True, exist_ok=True)
-    with relate.connect(str(db)) as conn:
-        seed(conn)
+    if not Path(db).exists():
+        return 503, {'error': f'No store at {db}; run `python app.py init` first.'}
+    with relate.connect(str(db), read_only=is_report) as conn:
         if is_action:
             try:
                 set_status(conn, parts[2], ACTIONS[parts[1]])
@@ -43,11 +44,13 @@ button{font:inherit;padding:4px 10px;border-radius:6px;border:1px solid var(--li
 .tag{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;font-weight:600;color:#fff}
 .t-direct{background:var(--bad)}.t-downstream{background:var(--warn)}.t-none{background:var(--muted)}.t-valid{background:var(--ok)}.t-withdrawn{background:var(--bad)}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}@media (max-width:760px){.grid{grid-template-columns:1fr}}
-#err{color:var(--bad)}.legend span{margin-right:12px}
+#err,#beyond{color:var(--bad)}.legend span{margin-right:12px}
 </style></head><body><main>
 <h1>DecisionTrace</h1>
 <p class="sub">Withdraw a piece of evidence to see which decisions need review. Data is read live from the local Relate store. A flag means "review", not "wrong".</p>
 <p id="err"></p>
+<p class="sub" id="hops"></p>
+<p id="beyond"></p>
 <div class="card"><h2>Graph</h2><div class="legend">
 <span class="tag t-valid">valid evidence</span> <span class="tag t-withdrawn">withdrawn</span>
 <span class="tag t-direct">direct review</span> <span class="tag t-downstream">downstream review</span> <span class="tag t-none">no withdrawal flag</span></div>
@@ -70,15 +73,13 @@ async function call(method, url) {
   return body;
 }
 
-function classify(data) {
-  const direct = new Set(), downstream = new Set();
-  for (const p of data.impact_paths) (p.affected === p.direct ? direct : downstream).add(p.affected);
-  for (const d of direct) downstream.delete(d);
-  return {direct, downstream};
-}
-
 function render(data) {
-  const {direct, downstream} = classify(data);
+  const kind = {};
+  for (const d of data.decisions) kind[d.id] = d.impact;
+  document.getElementById('hops').textContent = `Direct = the decision itself relies on a claim whose evidence was withdrawn. ` +
+    `Downstream = it depends (via DEPENDS_ON) on a directly affected decision, followed up to ${data.max_hops} hops; decisions further away are NOT flagged.`;
+  document.getElementById('beyond').textContent = data.beyond_hop_limit.length
+    ? `Warning: traversal stopped at ${data.max_hops} hops. Not flagged but reachable just beyond the limit: ${data.beyond_hop_limit.join(', ')}.` : '';
   const status = {};
   for (const e of data.evidence) status[e.id] = e.status;
   const nodes = {};
@@ -89,7 +90,7 @@ function render(data) {
   svg.setAttribute('viewBox', `0 0 960 ${h}`);
   const fill = n => n.kind === 'Evidence' ? css(status[n.id] === 'withdrawn' ? '--bad' : '--ok')
     : n.kind === 'Claim' ? css('--claim')
-    : direct.has(n.id) ? css('--bad') : downstream.has(n.id) ? css('--warn') : css('--muted');
+    : kind[n.id] === 'direct' ? css('--bad') : kind[n.id] === 'downstream' ? css('--warn') : css('--muted');
   let out = `<defs><marker id="arr" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="${css('--muted')}"/></marker></defs>`;
   for (const e of data.edges) {
     const a = nodes[e.source], b = nodes[e.target];
@@ -119,7 +120,7 @@ function render(data) {
       `<td><button data-act="${e.status === 'withdrawn' ? 'restore' : 'withdraw'}" data-id="${esc(e.id)}">${e.status === 'withdrawn' ? 'Restore' : 'Withdraw'}</button></td></tr>`).join('');
   document.getElementById('decisions').innerHTML = '<tr><th>ID</th><th>Title</th><th>Flag</th></tr>' +
     data.decisions.map(d => {
-      const k = direct.has(d.id) ? 'direct' : downstream.has(d.id) ? 'downstream' : 'none';
+      const k = d.impact;
       const label = {direct: 'review: direct', downstream: 'review: downstream', none: 'no withdrawal flag'}[k];
       return `<tr><td>${esc(d.id)}</td><td>${esc(d.title)}</td><td><span class="tag t-${k}">${label}</span></td></tr>`;
     }).join('');
@@ -176,6 +177,8 @@ def main():
     parser.add_argument('--db', type=Path, default=DEFAULT_DB)
     parser.add_argument('--port', type=int, default=8000)
     args = parser.parse_args()
+    if not args.db.exists():
+        raise SystemExit(f'No store at {args.db}; run `python app.py init` first.')
     # Single-threaded server: Relate allows one writer per store, so requests are serialized.
     server = HTTPServer(('127.0.0.1', args.port), make_handler(args.db))
     print(f'DecisionTrace UI on http://127.0.0.1:{args.port}  (store: {args.db})')

@@ -27,15 +27,19 @@ python app.py restore E2
 python ui.py            # local UI at http://127.0.0.1:8000 (Ctrl+C to stop)
 ```
 
-Verified demo (relate-db 1.6.0, see `VERIFICATION.md`): E2 withdrawal flags D1 (direct) and D2 (downstream); D3 remains unflagged. Reopening the store in a new process preserves the withdrawal. Restoring E2 clears those flags.
+Verified demo (relate-db 1.6.0, see `VERIFICATION.md`): E2 withdrawal flags D1 (`REVIEW REQUIRED (DIRECT)`) and D2 (`REVIEW REQUIRED (DOWNSTREAM)`); D3 remains `NO WITHDRAWAL FLAG`. Reopening the store in a new process preserves the withdrawal. Restoring E2 clears those flags.
 
 The UI (`ui.py`, stdlib only, bound to 127.0.0.1) draws the Evidence → Claim → Decision graph from edges read from Relate, with Withdraw/Restore buttons and direct/downstream review flags. Use `python ui.py --db /path/to/other.rl --port 8000` to point it elsewhere.
 
+**Direct vs downstream.** *Direct*: the decision itself `RELIES_ON` a claim supported by withdrawn evidence. *Downstream*: the decision only `DEPENDS_ON` (transitively) a directly affected decision. If both apply, direct wins.
+
+**Eight-hop limit.** Downstream traversal follows at most 8 `DEPENDS_ON` hops (`MAX_HOPS` in `app.py`). Decisions further away are **not flagged**. When this truncation happens, the report lists the first unflagged layer in `beyond_hop_limit`, and the UI shows a warning.
+
 ## Where the data lives
-`data/decisions.rl` is a committed synthetic demo store in its clean seeded state (all evidence valid). Relate keeps the WAL inside the single `.rl` file; no companion files were created. Tests use temporary stores and never touch it. Never commit real personal records or credentials. Use `--db /path/to/other.rl` before the subcommand to select a separate database. `init` is non-destructive and seeds an empty graph only.
+`data/decisions.rl` is a committed synthetic demo store in its clean seeded state (all evidence valid). Relate keeps the WAL inside the single `.rl` file; no companion files were created. Tests use temporary stores and never touch it. Never commit real personal records or credentials. Use `--db /path/to/other.rl` before the subcommand to select a separate database. `init` is non-destructive and seeds an empty graph only. Only `init` creates or seeds a store. `report` opens the store read-only and never writes. `report`, `withdraw`, `restore` and `ui.py` refuse to run on a missing store instead of creating one.
 
 ## Status / limitations
-Real Relate integration verified on macOS arm64, Python 3.14.0, relate-db 1.6.0 (7 tests: persistence, multi-process CLI, 8-hop boundary, cycles, diamonds, duplicates, UI API); other platforms not yet tested. Only the built-in seed graph can be used; there is no command to add or edit evidence, claims or decisions. No agent integration. The eight-hop bound is intentional for the demo, not suitable as an unlimited guarantee. Status changes overwrite current state rather than maintaining an immutable history. Product usefulness and novelty are hypotheses. This is not yet a submission-ready project.
+Real Relate integration verified on macOS arm64, Python 3.14.0, relate-db 1.6.0 (9 tests: persistence, multi-process CLI, read-only report, 8-hop boundary and truncation warning, cycles, diamonds, duplicates, direct/downstream, UI API); other platforms not yet tested. Only the built-in seed graph can be used; there is no command to add or edit evidence, claims or decisions. No agent integration. The eight-hop bound is intentional for the demo, not suitable as an unlimited guarantee (see above). Status changes overwrite current state rather than maintaining an immutable history. Product usefulness and novelty are hypotheses. This is not yet a submission-ready project.
 
 ## References
 - https://relatedb.ai/docs/get-started/python/

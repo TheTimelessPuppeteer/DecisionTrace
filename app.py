@@ -1,6 +1,7 @@
 """DecisionTrace: graph-backed decision impact prototype."""
 import argparse
 import json
+import sys
 from pathlib import Path
 
 DEFAULT_DB = Path(__file__).resolve().parent / 'data' / 'decisions.rl'
@@ -21,13 +22,23 @@ CREATE (e1:Evidence {id:'E1', title:'Offline storage test passed', status:'valid
 """
 EVIDENCE = 'MATCH (e:Evidence) RETURN e.id AS id, e.title AS title, e.status AS status ORDER BY id'
 DECISIONS = 'MATCH (d:Decision) RETURN d.id AS id, d.title AS title ORDER BY id'
-IMPACT = """
+# Downstream traversal bound. Decisions further than MAX_HOPS DEPENDS_ON hops are not flagged;
+# BEYOND_LIMIT reports the first unflagged layer so the truncation is visible, not silent.
+MAX_HOPS = 8
+IMPACT = f"""
 MATCH (e:Evidence)-[:SUPPORTS]->(c:Claim)<-[:RELIES_ON]-(direct:Decision)
-MATCH (affected:Decision)-[:DEPENDS_ON*0..8]->(direct)
+MATCH (affected:Decision)-[:DEPENDS_ON*0..{MAX_HOPS}]->(direct)
 WHERE e.status = 'withdrawn'
 RETURN DISTINCT e.id AS evidence, c.id AS claim, direct.id AS direct, affected.id AS affected
 ORDER BY evidence, claim, direct, affected
 """
+BEYOND_LIMIT = f"""
+MATCH (e:Evidence)-[:SUPPORTS]->(:Claim)<-[:RELIES_ON]-(direct:Decision)
+WHERE e.status = 'withdrawn'
+MATCH (beyond:Decision)-[:DEPENDS_ON*{MAX_HOPS + 1}]->(direct)
+RETURN DISTINCT beyond.id AS id ORDER BY id
+"""
+REVIEW = {'direct': 'REVIEW REQUIRED (DIRECT)', 'downstream': 'REVIEW REQUIRED (DOWNSTREAM)', 'none': 'NO WITHDRAWAL FLAG'}
 EDGES = 'MATCH (a)-[r]->(b) RETURN a.id AS source, type(r) AS relation, b.id AS target ORDER BY source, target'
 CLAIMS = 'MATCH (c:Claim) RETURN c.id AS id, c.title AS title ORDER BY id'
 
@@ -50,12 +61,25 @@ def set_status(conn, evidence_id, status):
     conn.execute('MATCH (e:Evidence {id:$id}) SET e.status = $status', {'id': evidence_id, 'status': status})
 
 
+def impact_kind(decision_id, impact):
+    """'direct' if the decision itself relies on a claim with withdrawn evidence (takes precedence),
+    'downstream' if it only depends on such a decision, else 'none'."""
+    if any(r['direct'] == decision_id for r in impact):
+        return 'direct'
+    return 'downstream' if any(r['affected'] == decision_id for r in impact) else 'none'
+
+
 def report(conn):
+    """Read-only: builds the impact report without writing to the store."""
     impact = rows(conn, IMPACT)
     flagged = {r['affected'] for r in impact}
-    return {'evidence': rows(conn, EVIDENCE), 'claims': rows(conn, CLAIMS),
-            'decisions': [dict(d, review='REVIEW REQUIRED' if d['id'] in flagged else 'NO WITHDRAWAL FLAG') for d in rows(conn, DECISIONS)],
-            'impact_paths': impact, 'edges': rows(conn, EDGES)}
+    decisions = []
+    for d in rows(conn, DECISIONS):
+        kind = impact_kind(d['id'], impact)
+        decisions.append(dict(d, impact=kind, review=REVIEW[kind]))
+    beyond = [r['id'] for r in rows(conn, BEYOND_LIMIT) if r['id'] not in flagged]
+    return {'evidence': rows(conn, EVIDENCE), 'claims': rows(conn, CLAIMS), 'decisions': decisions,
+            'impact_paths': impact, 'max_hops': MAX_HOPS, 'beyond_hop_limit': beyond, 'edges': rows(conn, EDGES)}
 
 
 def main():
@@ -69,11 +93,19 @@ def main():
         p.add_argument('evidence_id')
     args = parser.parse_args()
     import relate
-    args.db.parent.mkdir(parents=True, exist_ok=True)
-    with relate.connect(str(args.db)) as conn:
-        seed(conn)
-        if args.command in ('withdraw', 'restore'):
-            set_status(conn, args.evidence_id, 'withdrawn' if args.command == 'withdraw' else 'valid')
+    if args.command == 'init':
+        args.db.parent.mkdir(parents=True, exist_ok=True)
+    elif not args.db.exists():
+        sys.exit(f'No store at {args.db}; run `python app.py init` first.')
+    # Only init and withdraw/restore open the store for writing; report never seeds or writes.
+    with relate.connect(str(args.db), read_only=args.command == 'report') as conn:
+        if args.command == 'init':
+            seed(conn)
+        elif args.command in ('withdraw', 'restore'):
+            try:
+                set_status(conn, args.evidence_id, 'withdrawn' if args.command == 'withdraw' else 'valid')
+            except ValueError as exc:
+                sys.exit(str(exc))
         print(json.dumps(report(conn), indent=2, ensure_ascii=False))
 
 

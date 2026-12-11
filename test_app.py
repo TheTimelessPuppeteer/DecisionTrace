@@ -1,3 +1,4 @@
+import hashlib
 import json
 import subprocess
 import sys
@@ -10,6 +11,17 @@ from app import IMPACT, seed, set_status, report, rows
 from ui import handle
 
 APP = Path(__file__).resolve().parent / 'app.py'
+
+
+def run_cli(db, *args):
+    return subprocess.run([sys.executable, str(APP), '--db', str(db), *args], capture_output=True, text=True)
+
+
+def cli(db, *args):
+    proc = run_cli(db, *args)
+    if proc.returncode:
+        raise AssertionError(proc.stderr)
+    return json.loads(proc.stdout)
 
 
 class IntegrationTest(unittest.TestCase):
@@ -34,21 +46,42 @@ class IntegrationTest(unittest.TestCase):
 
     def test_cli_persists_across_processes(self):
         with tempfile.TemporaryDirectory() as tmp:
-            db = str(Path(tmp) / 'cli.rl')
-
-            def cli(*args):
-                out = subprocess.run([sys.executable, str(APP), '--db', db, *args],
-                                     check=True, capture_output=True, text=True).stdout
-                return json.loads(out)
-
-            cli('init')
-            cli('withdraw', 'E2')
-            result = cli('report')
+            db = Path(tmp) / 'cli.rl'
+            cli(db, 'init')
+            cli(db, 'withdraw', 'E2')
+            result = cli(db, 'report')
             self.assertEqual(next(e['status'] for e in result['evidence'] if e['id'] == 'E2'), 'withdrawn')
-            flags = {d['id']: d['review'] for d in result['decisions']}
-            self.assertEqual(flags, {'D1': 'REVIEW REQUIRED', 'D2': 'REVIEW REQUIRED', 'D3': 'NO WITHDRAWAL FLAG'})
-            self.assertEqual(cli('restore', 'E2')['impact_paths'], [])
-            self.assertEqual(cli('report')['impact_paths'], [])
+            self.assertEqual({d['id']: d['impact'] for d in result['decisions']},
+                             {'D1': 'direct', 'D2': 'downstream', 'D3': 'none'})
+            self.assertEqual({d['id']: d['review'] for d in result['decisions']},
+                             {'D1': 'REVIEW REQUIRED (DIRECT)', 'D2': 'REVIEW REQUIRED (DOWNSTREAM)',
+                              'D3': 'NO WITHDRAWAL FLAG'})
+            self.assertEqual((result['max_hops'], result['beyond_hop_limit']), (8, []))
+            self.assertEqual(cli(db, 'restore', 'E2')['impact_paths'], [])
+            self.assertEqual(cli(db, 'report')['impact_paths'], [])
+
+    def test_report_is_read_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / 'ro.rl'
+            for args in (['report'], ['withdraw', 'E2']):
+                proc = run_cli(db, *args)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn('run `python app.py init` first', proc.stderr)
+                self.assertFalse(db.exists(), 'a missing store must not be created')
+            cli(db, 'init')
+            cli(db, 'withdraw', 'E2')
+            before = hashlib.sha256(db.read_bytes()).digest()
+            self.assertEqual(len(cli(db, 'report')['impact_paths']), 2)
+            self.assertEqual(hashlib.sha256(db.read_bytes()).digest(), before, 'report must not write')
+            proc = run_cli(db, 'withdraw', 'nope')
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn('Expected one evidence item for nope', proc.stderr)
+
+    def test_execute_accepts_none_params(self):
+        with relate.connect(':memory:') as conn:
+            self.assertEqual([dict(r) for r in conn.execute('RETURN 1 AS x', None)], [{'x': 1}])
+            with self.assertRaises(relate.ProgrammingError):
+                conn.execute('RETURN $x AS x', None)
 
 
 class TraversalTest(unittest.TestCase):
@@ -86,6 +119,8 @@ class TraversalTest(unittest.TestCase):
         self.assertIn('X8', affected)
         self.assertNotIn('X9', affected)
         self.assertNotIn('X10', affected)
+        # The truncation is reported, not hidden: X9 is the first unflagged layer.
+        self.assertEqual(report(self.conn)['beyond_hop_limit'], ['X9'])
 
     def test_diamond_and_cycle_have_no_duplicate_rows(self):
         set_status(self.conn, 'EA', 'withdrawn')
@@ -94,6 +129,10 @@ class TraversalTest(unittest.TestCase):
         self.assertEqual(len(keys), len(set(keys)))
         self.assertTrue({'T', 'L', 'R', 'Y1', 'Y2'} <= {r['affected'] for r in result})
         self.assertTrue(all(n == 1 for n in Counter(r['affected'] for r in result).values()))
+        kinds = {d['id']: d['impact'] for d in report(self.conn)['decisions']}
+        self.assertEqual(kinds['X0'], 'direct')
+        self.assertTrue(all(kinds[d] == 'downstream' for d in ('T', 'L', 'R', 'Y1', 'Y2', 'X8')))
+        self.assertEqual((kinds['X9'], kinds['U']), ('none', 'none'))
 
     def test_multiple_withdrawn_evidence_paths(self):
         set_status(self.conn, 'EA', 'withdrawn')
@@ -117,11 +156,16 @@ class UiApiTest(unittest.TestCase):
     def test_withdraw_restore_round_trip(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / 'ui.rl'
+            self.assertEqual(handle(db, 'GET', '/api/report')[0], 503)
+            self.assertFalse(db.exists(), 'UI must not create a store')
+            with relate.connect(str(db)) as conn:
+                seed(conn)
             status, data = handle(db, 'GET', '/api/report')
             self.assertEqual((status, data['impact_paths']), (200, []))
             status, data = handle(db, 'POST', '/api/withdraw/E2')
             self.assertEqual(status, 200)
             self.assertEqual({r['affected'] for r in data['impact_paths']}, {'D1', 'D2'})
+            self.assertEqual([d['impact'] for d in data['decisions']], ['direct', 'downstream', 'none'])
             self.assertIn(('D2', 'DEPENDS_ON', 'D1'), {(e['source'], e['relation'], e['target']) for e in data['edges']})
             self.assertEqual(handle(db, 'POST', '/api/withdraw/nope')[0], 400)
             self.assertEqual(handle(db, 'GET', '/api/unknown')[0], 404)
